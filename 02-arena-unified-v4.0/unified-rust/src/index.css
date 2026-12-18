@@ -1,0 +1,192 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --accent: #d8b87c;
+  --accent-soft: rgba(216, 184, 124, 0.14);
+  --surface: rgba(11, 13, 17, 0.9);
+  --surface-elevated: rgba(18, 21, 27, 0.92);
+  --hairline: rgba(255, 255, 255, 0.075);
+  --hairline-strong: rgba(255, 255, 255, 0.15);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: #060709;
+  color: #ece8e1;
+  font-family: var(--font-sans);
+}
+
+.font-mono-raw {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
+/* Subtle refined scrollbars (from best-eye/) */
+.ui-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+.ui-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.ui-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+}
+.ui-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+.ui-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Precision range slider (filled track driven by --pct, from best-eye/) */
+input[type="range"].eye-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+}
+
+input[type="range"].eye-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--slider-accent, #d8b87c) 0%,
+    var(--slider-accent, #d8b87c) var(--pct, 50%),
+    rgba(255, 255, 255, 0.11) var(--pct, 50%),
+    rgba(255, 255, 255, 0.11) 100%
+  );
+}
+
+input[type="range"].eye-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  border-radius: 999px;
+  background: #f4efe6;
+  border: 2px solid #0c0e12;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25), 0 2px 6px rgba(0, 0, 0, 0.55);
+  transition: transform 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+input[type="range"].eye-slider:hover::-webkit-slider-thumb,
+input[type="range"].eye-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.16);
+  background: var(--slider-accent, #d8b87c);
+  box-shadow: 0 0 0 4px rgba(216, 184, 124, 0.18), 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+
+input[type="range"].eye-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.11);
+}
+
+input[type="range"].eye-slider::-moz-range-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--slider-accent, #d8b87c);
+}
+
+input[type="range"].eye-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #f4efe6;
+  border: 2px solid #0c0e12;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+  transition: transform 0.14s ease, background-color 0.14s ease;
+}
+
+/* Compact native color swatch */
+input[type="color"].eye-swatch {
+  -webkit-appearance: none;
+  appearance: none;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="color"].eye-swatch::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+input[type="color"].eye-swatch::-webkit-color-swatch {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+@keyframes pulse-live {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.86);
+  }
+}
+
+.pulse-live {
+  animation: pulse-live 2.8s ease-in-out infinite;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.panel-in {
+  animation: panel-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.modal-in {
+  animation: modal-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

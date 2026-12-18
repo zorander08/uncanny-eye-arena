@@ -1,0 +1,9 @@
+node_modules/
+dist/
+target/
+unified-rust/target/
+src-tauri/target/
+.env
+.env.local
+*.log
+.DS_Store

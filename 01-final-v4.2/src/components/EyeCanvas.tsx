@@ -1,0 +1,401 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import {
+  ANATOMIES,
+  BACKDROPS,
+  EMOTIONS,
+  RENDER_MODES,
+  compileCustomRamp,
+  getGlyphAtlas,
+  resolveBackdropRGB,
+  type EyeController,
+  type EyeTelemetry,
+} from '../eye';
+
+export interface EyeCanvasHandle {
+  canvas: HTMLCanvasElement | null;
+}
+
+interface EyeCanvasProps {
+  controller: EyeController;
+  onTelemetry?: (t: EyeTelemetry) => void;
+  active?: boolean;
+  useAtlas?: boolean;
+  auto180Hz?: boolean;
+  ariaStatus?: string;
+  className?: string;
+}
+
+/**
+ * Unclamped v180 Canvas2D viewport for UNCANNY EYE v4.2 Rust/WASM.
+ *
+ * - Zero artificial `elapsed < 14.5` FPS cap — runs at full monitor refresh rate (60/120/144/180/240 Hz).
+ * - Uses pre-rasterized `GlyphAtlas` + Rust `composite_ascii()` single `putImageData` blit.
+ * - Fixed `imageSmoothingEnabled`: `cfg.pixelMode === 'hd' && cfg.pixelSmoothing` (no duplicate ternary).
+ * - Honest separated metrics: display rAF Hz (`fps`), compute FPS (`renderFps`), rolling `p95Ms`.
+ * - Optional `auto180Hz` adaptive scale (OFF by default so full clarity is preserved).
+ */
+export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function EyeCanvas(
+  { controller, onTelemetry, active = true, useAtlas = true, auto180Hz = false, ariaStatus, className = '' },
+  ref,
+) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const sizeRef = useRef({ w: 960, h: 600 });
+  const zoomSmoothRef = useRef(controller.getConfig().zoom);
+  const telemetryCbRef = useRef(onTelemetry);
+  const activeRef = useRef(active);
+  const useAtlasRef = useRef(useAtlas);
+  const auto180Ref = useRef(auto180Hz);
+
+  telemetryCbRef.current = onTelemetry;
+  activeRef.current = active;
+  useAtlasRef.current = useAtlas;
+  auto180Ref.current = auto180Hz;
+
+  useImperativeHandle(ref, () => ({
+    get canvas() {
+      return canvasRef.current;
+    },
+  }));
+
+  useEffect(() => {
+    const host = hostRef.current;
+    const canvas = canvasRef.current;
+    if (!host || !canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    const rect = host.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      sizeRef.current = { w: rect.width, h: rect.height };
+    }
+
+    const offCanvas = document.createElement('canvas');
+    const offCtx = offCanvas.getContext('2d', { alpha: false });
+    if (!offCtx) return;
+    let offImg: ImageData | null = null;
+    let offW = 0;
+    let offH = 0;
+
+    const ensureOff = (w: number, h: number) => {
+      if (offW !== w || offH !== h || !offImg) {
+        offW = w;
+        offH = h;
+        offCanvas.width = w;
+        offCanvas.height = h;
+        offImg = offCtx.createImageData(w, h);
+      }
+      return offImg;
+    };
+
+    const atlasCanvas = document.createElement('canvas');
+    const atlasCtx = atlasCanvas.getContext('2d', { alpha: false });
+    let atlasImg: ImageData | null = null;
+    let atlasW = 0;
+    let atlasH = 0;
+    const ensureAtlas = (w: number, h: number) => {
+      if (!atlasCtx) return null;
+      if (atlasW !== w || atlasH !== h || !atlasImg) {
+        atlasW = w;
+        atlasH = h;
+        atlasCanvas.width = w;
+        atlasCanvas.height = h;
+        atlasImg = atlasCtx.createImageData(w, h);
+      }
+      return atlasImg;
+    };
+
+    let raf = 0;
+    let lastRender = performance.now();
+    let qualityScale = 1.0;
+    let lastModeKey = '';
+    const frameWindow: number[] = [];
+    let lastStatAt = 0;
+    let displayFps = 60;
+    let renderFpsSmooth = 120;
+    let fontGen = 0;
+
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        fontGen += 1;
+      });
+    }
+
+    const ro = new ResizeObserver(([entry]) => {
+      sizeRef.current = { w: entry.contentRect.width, h: entry.contentRect.height };
+      qualityScale = 1.0;
+      frameWindow.length = 0;
+    });
+    ro.observe(host);
+
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      if (!activeRef.current || document.hidden) {
+        lastRender = now;
+        return;
+      }
+
+      const elapsed = now - lastRender;
+      const dt = Math.min(0.05, Math.max(0.0005, elapsed / 1000));
+      lastRender = now;
+
+      const { w, h } = sizeRef.current;
+      if (w < 40 || h < 40) return;
+
+      const tStart = performance.now();
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const cw = Math.round(w * dpr);
+      const ch = Math.round(h * dpr);
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const cfg = controller.getEffectiveConfig();
+      zoomSmoothRef.current += (cfg.zoom - zoomSmoothRef.current) * (1 - Math.exp(-dt / 0.14));
+      controller.setNearFocus(Math.min(1, Math.max(0, (zoomSmoothRef.current - 1) * 1.4)));
+
+      const modeKey = `${cfg.renderMode}:${cfg.pixelMode}:${auto180Ref.current ? 1 : 0}`;
+      if (modeKey !== lastModeKey) {
+        lastModeKey = modeKey;
+        qualityScale = 1.0;
+        frameWindow.length = 0;
+      }
+
+      const isPixel = cfg.renderMode === 'pixel';
+      const adaptiveFactor = auto180Ref.current ? qualityScale : 1.0;
+      controller.setQualityScale(adaptiveFactor);
+
+      const base = isPixel ? Math.min(6.0, Math.max(2.6, w / 210)) : Math.min(7.4, Math.max(3.6, w / 184));
+      const cellW = Math.max(
+        isPixel ? 2.2 : 3.4,
+        (base / Math.max(0.55, cfg.density)) / Math.max(0.55, adaptiveFactor),
+      );
+      const cellH = isPixel ? cellW * 2.0 : cellW * 1.66;
+      const cols = Math.max(24, Math.floor(w / cellW));
+      const rows = Math.max(12, Math.floor(h / cellH));
+
+      controller.stepAndShade(cols, rows, w, h, cellW, cellH, zoomSmoothRef.current, dt);
+
+      const vbg = resolveBackdropRGB(cfg.colorMode, cfg.backdrop);
+      const halo = BACKDROPS[cfg.backdrop]?.halo;
+      ctx.fillStyle = `rgb(${vbg[0]},${vbg[1]},${vbg[2]})`;
+      ctx.fillRect(0, 0, w, h);
+
+      if (halo) {
+        const [cx, cy] = controller.readCenter();
+        const rad = Math.max(w, h) * 0.56;
+        const grad = ctx.createRadialGradient(cx, cy, rad * 0.04, cx, cy, rad);
+        grad.addColorStop(0, `rgba(${halo[0]},${halo[1]},${halo[2]},0.9)`);
+        grad.addColorStop(0.55, `rgba(${halo[0]},${halo[1]},${halo[2]},0.22)`);
+        grad.addColorStop(1, `rgba(${vbg[0]},${vbg[1]},${vbg[2]},0)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      let repCols = cols;
+      let repRows = rows;
+      let usedAtlas = false;
+
+      if (isPixel) {
+        const frame = controller.readPixelFrame();
+        repCols = frame.pw;
+        repRows = frame.ph;
+        const img = ensureOff(frame.pw, frame.ph);
+        img.data.set(frame.rgba);
+        offCtx.putImageData(img, 0, 0);
+
+        const dw = frame.pw * frame.stepX;
+        const dh = frame.ph * frame.stepY;
+        ctx.save();
+        ctx.imageSmoothingEnabled = cfg.pixelMode === 'hd' && cfg.pixelSmoothing;
+        if (ctx.imageSmoothingEnabled) ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(offCanvas, frame.ox, frame.oy, dw, dh);
+
+        if (cfg.pixelGrid && frame.stepX >= 3.0) {
+          ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+          ctx.lineWidth = 0.6;
+          ctx.beginPath();
+          for (let c = 0; c <= frame.pw; c++) {
+            const x = Math.round(frame.ox + c * frame.stepX) + 0.5;
+            ctx.moveTo(x, frame.oy);
+            ctx.lineTo(x, frame.oy + dh);
+          }
+          for (let r = 0; r <= frame.ph; r++) {
+            const y = Math.round(frame.oy + r * frame.stepY) + 0.5;
+            ctx.moveTo(frame.ox, y);
+            ctx.lineTo(frame.ox + dw, y);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else {
+        const frame = controller.readAsciiFrame();
+        repCols = frame.cols;
+        repRows = frame.rows;
+        const showBg = cfg.renderMode === 'fullcolor-ascii' || cfg.cellFill !== 'void';
+
+        if (useAtlasRef.current && !halo) {
+          const extraRamp =
+            cfg.renderMode === 'custom'
+              ? compileCustomRamp(cfg.customGlyphs, cfg.customAutoSort, cfg.customInvert)
+              : undefined;
+          const atlas = getGlyphAtlas(cellW * dpr, cellH * dpr, extraRamp, fontGen);
+          if (atlas && atlasCtx) {
+            controller.uploadGlyphAtlas(atlas);
+            const comp = controller.compositeAscii(showBg);
+            if (comp.misses === 0 && comp.w > 0 && comp.h > 0) {
+              const img = ensureAtlas(comp.w, comp.h);
+              if (img) {
+                img.data.set(comp.rgba);
+                atlasCtx.putImageData(img, 0, 0);
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(atlasCanvas, frame.ox, frame.oy, frame.cols * cellW, frame.rows * cellH);
+                ctx.restore();
+                usedAtlas = true;
+              }
+            }
+          }
+        }
+
+        if (!usedAtlas) {
+          if (showBg) {
+            const img = ensureOff(frame.cols, frame.rows);
+            img.data.set(frame.bgRgba);
+            offCtx.putImageData(img, 0, 0);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(offCanvas, frame.ox, frame.oy, frame.cols * cellW, frame.rows * cellH);
+            ctx.restore();
+          }
+
+          const fontSize = Math.max(5.5, cellH * 0.96);
+          ctx.font = `500 ${fontSize.toFixed(1)}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+
+          let lastKey = -1;
+          const { chars, fg } = frame;
+          for (let r = 0; r < frame.rows; r++) {
+            const cy = frame.oy + (r + 0.54) * cellH;
+            const rowOff = r * frame.cols;
+            for (let c = 0; c < frame.cols; c++) {
+              const i = rowOff + c;
+              const cp = chars[i];
+              if (cp === 32 || cp === 0) continue;
+              const o = i * 3;
+              const cr = fg[o];
+              const cg = fg[o + 1];
+              const cb = fg[o + 2];
+              const key = (cr << 16) | (cg << 8) | cb;
+              if (key !== lastKey) {
+                ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+                lastKey = key;
+              }
+              ctx.fillText(cp < 128 ? String.fromCharCode(cp) : String.fromCodePoint(cp), frame.ox + (c + 0.5) * cellW, cy);
+            }
+          }
+        }
+      }
+
+      const frameMs = performance.now() - tStart;
+      displayFps += (1 / dt - displayFps) * 0.1;
+      const instRenderFps = 1000 / Math.max(0.2, frameMs);
+      renderFpsSmooth += (instRenderFps - renderFpsSmooth) * 0.14;
+
+      frameWindow.push(frameMs);
+      if (frameWindow.length > 48) frameWindow.shift();
+
+      if (auto180Ref.current && frameWindow.length >= 24 && now - lastStatAt > 200) {
+        const sorted = [...frameWindow].sort((a, b) => a - b);
+        const p95 = sorted[Math.floor(sorted.length * 0.95)];
+        if (p95 > 5.2 && qualityScale > 0.55) {
+          qualityScale = Math.max(0.55, qualityScale * 0.92);
+        } else if (p95 < 3.6 && qualityScale < 1.0) {
+          qualityScale = Math.min(1.0, qualityScale * 1.04);
+        }
+      }
+
+      if (now - lastStatAt > 180) {
+        lastStatAt = now;
+        const sorted = [...frameWindow].sort((a, b) => a - b);
+        const p95Ms = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : frameMs;
+        const tel = controller.refreshTelemetry(Math.round(displayFps), frameMs, repCols, repRows, {
+          renderFps: Math.round(renderFpsSmooth),
+          p95Ms,
+          qualityScale: adaptiveFactor,
+          usedAtlas,
+        });
+        telemetryCbRef.current?.(tel);
+      }
+    };
+
+    raf = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [controller]);
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const r = canvasRef.current?.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) return;
+    const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+    const ny = ((e.clientY - r.top) / r.height) * 2 - 1;
+    controller.noticePointer(nx, ny);
+  };
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || e.detail >= 2) return;
+    const r = canvasRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+    const ny = ((e.clientY - r.top) / r.height) * 2 - 1;
+    if (Math.hypot(nx, ny) < 0.34) {
+      controller.poke();
+    } else {
+      controller.setTarget(nx, ny, { duration: 1.8 });
+    }
+  };
+
+  const onDoubleClick = () => {
+    controller.setConfig({ zoom: 1.0 });
+  };
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const cur = controller.getConfig().zoom;
+      const next = Math.min(2.0, Math.max(0.55, cur * (e.deltaY > 0 ? 0.94 : 1.06)));
+      controller.setConfig({ zoom: next });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [controller]);
+
+  const cfg = controller.getConfig();
+  const canvasLabel =
+    ariaStatus ??
+    `Интерактивный процедурный глаз UNCANNY EYE: профиль ${ANATOMIES[cfg.anatomy].label}, эмоция ${EMOTIONS[cfg.emotion].label}, режим ${RENDER_MODES[cfg.renderMode].label}`;
+
+  return (
+    <div
+      ref={hostRef}
+      className={`relative h-full w-full overflow-hidden select-none ${className}`}
+      onPointerMove={onPointerMove}
+      onPointerDown={onPointerDown}
+      onDoubleClick={onDoubleClick}
+    >
+      <canvas
+        ref={canvasRef}
+        role="img"
+        aria-label={canvasLabel}
+        className="block h-full w-full cursor-crosshair"
+      />
+    </div>
+  );
+});

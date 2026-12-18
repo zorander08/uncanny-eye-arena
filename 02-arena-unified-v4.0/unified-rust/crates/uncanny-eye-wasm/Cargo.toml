@@ -1,0 +1,12 @@
+[package]
+name = "uncanny-eye-wasm"
+version = "4.0.0"
+edition = "2021"
+description = "Zero-dependency WebAssembly ABI wrapper for uncanny-eye-core"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+uncanny-eye-core = { path = "../uncanny-eye-core" }

@@ -1,0 +1,9 @@
+[package]
+name = "uncanny-eye-cli"
+version = "4.0.0"
+edition = "2021"
+description = "Standalone ANSI terminal CLI renderer for UNCANNY EYE (replaces legacy eye.py)"
+license = "MIT"
+
+[dependencies]
+uncanny-eye-core = { path = "../uncanny-eye-core" }
