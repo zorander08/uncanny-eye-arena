@@ -57,7 +57,7 @@ fn serve_sse(mut stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
     }
 }
 
-fn handle_client(mut stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
+fn handle_client(stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reader = match stream.try_clone() {
         Ok(s) => BufReader::new(s),

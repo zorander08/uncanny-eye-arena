@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Uncanny Eye Agent",
+  "version": "0.2.0",
+  "identifier": "com.zorander.uncannyeye.agent",
+  "build": {
+    "frontendDist": "../../dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "overlay",
+        "title": "Uncanny Eye Overlay",
+        "url": "index.html?overlay=1",
+        "width": 380,
+        "height": 380,
+        "minWidth": 160,
+        "minHeight": 160,
+        "center": false,
+        "resizable": true,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "shadow": false,
+        "skipTaskbar": true,
+        "visible": true,
+        "dragDropEnabled": false
+      },
+      {
+        "label": "dashboard",
+        "title": "Uncanny Eye — Studio",
+        "url": "index.html",
+        "width": 1360,
+        "height": 880,
+        "minWidth": 900,
+        "minHeight": 620,
+        "center": true,
+        "resizable": true,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": "all",
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  }
+}
