@@ -2,8 +2,9 @@
 
 Исходники и результаты доработки процедурного глаза UNCANNY EYE для Arena AI (GPT Astra 6.3).
 
-> **Задача на раунд 2 (актуально):** [`TASK_FOR_ASTRA_ROUND2.md`](TASK_FOR_ASTRA_ROUND2.md)  
-> **Короткий промпт для Arena:** [`PROMPT_FOR_ARENA.md`](PROMPT_FOR_ARENA.md)
+> **Задача на раунд 3 (актуально):** [`TASK_FOR_ASTRA_ROUND3.md`](TASK_FOR_ASTRA_ROUND3.md)  
+> **Короткий промпт для Arena (раунд 3):** [`PROMPT_FOR_ARENA.md`](PROMPT_FOR_ARENA.md)  
+> Задание на раунд 2 (архив): [`TASK_FOR_ASTRA_ROUND2.md`](TASK_FOR_ASTRA_ROUND2.md)
 
 ## Проекты в репозитории
 
