@@ -1,0 +1,98 @@
+{
+  "browser": "147.0.7727.0",
+  "offline": true,
+  "exported": {
+    "Изображение PNG": 139651,
+    "ANSI TrueColor": 142222,
+    "ANSI 256": 98868,
+    "Текст UTF-8": 12735,
+    "Настройки JSON": 3222
+  },
+  "heap": [
+    {
+      "jsBytes": 4744436,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4772272,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4807292,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4829796,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4867856,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4889268,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4908388,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4908544,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4919856,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4960284,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4974964,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 316,
+      "wasmMB": 9.125
+    },
+    {
+      "jsBytes": 4978632,
+      "documents": 1,
+      "nodes": 990,
+      "jsEventListeners": 298,
+      "wasmMB": 9.125
+    }
+  ],
+  "errors": []
+}
