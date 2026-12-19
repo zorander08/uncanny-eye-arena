@@ -1,0 +1,8 @@
+node_modules/
+dist/*
+!dist/index.html
+unified-rust/target/
+*.log
+.DS_Store
+.env
+.env.local

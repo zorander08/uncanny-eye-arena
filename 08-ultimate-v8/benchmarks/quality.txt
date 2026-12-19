@@ -1,0 +1,22 @@
+full {
+  fps: 60,
+  cols: 473,
+  rows: 258,
+  qualityScale: 1,
+  frame95: 16.800000000000068
+}
+manual {
+  fps: 30,
+  cols: 284,
+  rows: 154,
+  qualityScale: 0.6,
+  frame95: 33.40000000000009
+}
+adaptive {
+  fps: 60,
+  cols: 426,
+  rows: 232,
+  qualityScale: 0.8999999999999999,
+  frame95: 16.700000000000728
+}
+User preset reload OK

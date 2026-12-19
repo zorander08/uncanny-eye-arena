@@ -1,0 +1,419 @@
+{
+  "browser": "147.0.7727.0",
+  "size": [
+    960,
+    540
+  ],
+  "warmup": 20,
+  "n": 80,
+  "results": [
+    {
+      "version": "V7",
+      "scene": "base",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.7,
+        "fps": 60
+      },
+      "render": {
+        "mean": 1.97,
+        "p50": 1.9,
+        "p95": 2.4,
+        "fps": 507
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "base",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.26,
+        "p50": 2.3,
+        "p95": 2.8,
+        "fps": 443
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "base",
+      "mode": "HD",
+      "interval": {
+        "mean": 20.42,
+        "p50": 16.7,
+        "p95": 33.4,
+        "fps": 49
+      },
+      "render": {
+        "mean": 14.03,
+        "p50": 14.2,
+        "p95": 15,
+        "fps": 71.3
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "micro",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.66,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.19,
+        "p50": 2.2,
+        "p95": 2.8,
+        "fps": 455.6
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "micro",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.24,
+        "p50": 2.2,
+        "p95": 2.6,
+        "fps": 446.7
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "micro",
+      "mode": "HD",
+      "interval": {
+        "mean": 20.62,
+        "p50": 16.7,
+        "p95": 33.4,
+        "fps": 48.5
+      },
+      "render": {
+        "mean": 14.27,
+        "p50": 14.4,
+        "p95": 16.1,
+        "fps": 70.1
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "rapid",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.7,
+        "fps": 60
+      },
+      "render": {
+        "mean": 1.99,
+        "p50": 1.9,
+        "p95": 2.5,
+        "fps": 502.5
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "rapid",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.3,
+        "p50": 2.2,
+        "p95": 3.1,
+        "fps": 435.7
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "rapid",
+      "mode": "HD",
+      "interval": {
+        "mean": 21.87,
+        "p50": 16.7,
+        "p95": 33.4,
+        "fps": 45.7
+      },
+      "render": {
+        "mean": 14,
+        "p50": 13.8,
+        "p95": 16.6,
+        "fps": 71.4
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "stress",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 5.6,
+        "p50": 5.5,
+        "p95": 6.7,
+        "fps": 178.6
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "stress",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.7,
+        "fps": 60
+      },
+      "render": {
+        "mean": 9.23,
+        "p50": 9.3,
+        "p95": 10.9,
+        "fps": 108.4
+      }
+    },
+    {
+      "version": "V7",
+      "scene": "stress",
+      "mode": "HD",
+      "interval": {
+        "mean": 35.42,
+        "p50": 33.3,
+        "p95": 50,
+        "fps": 28.2
+      },
+      "render": {
+        "mean": 27.64,
+        "p50": 27.8,
+        "p95": 33.2,
+        "fps": 36.2
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "base",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.66,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 1.94,
+        "p50": 1.9,
+        "p95": 2.2,
+        "fps": 515.5
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "base",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.35,
+        "p50": 2.4,
+        "p95": 2.9,
+        "fps": 425.8
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "base",
+      "mode": "HD",
+      "interval": {
+        "mean": 19.79,
+        "p50": 16.7,
+        "p95": 33.3,
+        "fps": 50.5
+      },
+      "render": {
+        "mean": 13.46,
+        "p50": 13.3,
+        "p95": 15,
+        "fps": 74.3
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "micro",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.25,
+        "p50": 2.3,
+        "p95": 2.9,
+        "fps": 443.7
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "micro",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.66,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.27,
+        "p50": 2.2,
+        "p95": 3,
+        "fps": 439.8
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "micro",
+      "mode": "HD",
+      "interval": {
+        "mean": 18.96,
+        "p50": 16.7,
+        "p95": 33.3,
+        "fps": 52.7
+      },
+      "render": {
+        "mean": 12.55,
+        "p50": 12.6,
+        "p95": 15.1,
+        "fps": 79.7
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "rapid",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.7,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.29,
+        "p50": 2.3,
+        "p95": 2.7,
+        "fps": 436.2
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "rapid",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.7,
+        "fps": 60
+      },
+      "render": {
+        "mean": 2.43,
+        "p50": 2.3,
+        "p95": 3.2,
+        "fps": 411.3
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "rapid",
+      "mode": "HD",
+      "interval": {
+        "mean": 22.08,
+        "p50": 16.7,
+        "p95": 33.4,
+        "fps": 45.3
+      },
+      "render": {
+        "mean": 15.02,
+        "p50": 14.4,
+        "p95": 18.1,
+        "fps": 66.6
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "stress",
+      "mode": "ASCII",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.8,
+        "fps": 60
+      },
+      "render": {
+        "mean": 7.13,
+        "p50": 7.1,
+        "p95": 8.3,
+        "fps": 140.2
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "stress",
+      "mode": "Pixel",
+      "interval": {
+        "mean": 16.67,
+        "p50": 16.7,
+        "p95": 16.7,
+        "fps": 60
+      },
+      "render": {
+        "mean": 11.99,
+        "p50": 12.1,
+        "p95": 13.6,
+        "fps": 83.4
+      }
+    },
+    {
+      "version": "V8",
+      "scene": "stress",
+      "mode": "HD",
+      "interval": {
+        "mean": 42.08,
+        "p50": 33.4,
+        "p95": 50.1,
+        "fps": 23.8
+      },
+      "render": {
+        "mean": 34.44,
+        "p50": 33.4,
+        "p95": 43.1,
+        "fps": 29
+      }
+    }
+  ]
+}
