@@ -1,0 +1,62 @@
+{
+  "browser": "147.0.7727.0",
+  "offline": true,
+  "exported": {
+    "Изображение PNG": 135696,
+    "ANSI TrueColor": 142156,
+    "ANSI 256": 95229,
+    "Текст UTF-8": 12735,
+    "Настройки JSON": 3209
+  },
+  "heap": [
+    {
+      "jsBytes": 4631660,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4652344,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4682880,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4708776,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4753364,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4772468,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4784056,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4801332,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4808260,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4820844,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4835988,
+      "wasmMB": 9
+    },
+    {
+      "jsBytes": 4843604,
+      "wasmMB": 9
+    }
+  ],
+  "errors": []
+}
