@@ -1,0 +1,302 @@
+import { useEffect, useRef, useState } from 'react';
+import { EyeCanvas } from './components/EyeCanvas';
+import {
+  EyeController,
+  loadSavedConfig,
+  sanitizeMotion,
+  type AnatomyId,
+  type BehaviorModeId,
+  type EmotionId,
+  type EyeConfig,
+  type RenderModeId,
+} from './eye';
+
+/**
+ * AgentOverlay — transparent always-on-top eye surface.
+ *
+ * Load with `?overlay=1` inside a transparent Tauri/WebView window. It connects
+ * to the local Rust `eye-daemon` (SSE /events) and applies agent commands to
+ * the same Rust/WASM engine as the Studio. The overlay is intentionally tiny:
+ * no dashboard, no manual emotion buttons — everything behavioural is driven by
+ * the agent; the human only picks the eye look/render.
+ */
+export function AgentOverlay() {
+  const [controller, setController] = useState<EyeController | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState('ожидание агента');
+  const [error, setError] = useState<string | null>(null);
+  const ctrlRef = useRef<EyeController | null>(null);
+  const cfgRef = useRef<EyeConfig | null>(null);
+
+  // Transparency: Studio CSS paints a dark canvas by default.
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtml = html.style.background;
+    const prevBody = body.style.background;
+    const prevMargin = body.style.margin;
+    const prevOverflow = body.style.overflow;
+    html.style.background = 'transparent';
+    body.style.background = 'transparent';
+    body.style.margin = '0';
+    body.style.overflow = 'hidden';
+    return () => {
+      html.style.background = prevHtml;
+      body.style.background = prevBody;
+      body.style.margin = prevMargin;
+      body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    let unsub: (() => void) | null = null;
+    let source: EventSource | null = null;
+    const saved = loadSavedConfig();
+    EyeController.create(saved ?? undefined)
+      .then((ctrl) => {
+        if (!alive) {
+          ctrl.dispose();
+          return;
+        }
+        if (!saved) {
+          ctrl.applyPreset('masc-steel');
+          ctrl.setConfig({ pixelMode: 'hd', emotion: 'neutral', intensity: 0.65 });
+        }
+        ctrl.skipBoot();
+        ctrlRef.current = ctrl;
+        cfgRef.current = ctrl.getConfig();
+        setController(ctrl);
+        unsub = ctrl.subscribe((ev) => {
+          if (ev.type === 'config') cfgRef.current = ev.config;
+        });
+
+        const params = new URLSearchParams(location.search);
+        const port = params.get('port') || '47822';
+        const base = params.get('daemon') || `http://127.0.0.1:${port}`;
+
+        const applyLook = (state: any) => {
+          if (!state) return;
+          const cur = ctrl.getConfig();
+          if (state.emotion) {
+            const em = String(state.emotion) as EmotionId;
+            const intensity = typeof state.intensity === 'number' ? state.intensity : cur.intensity;
+            if ((em as string) in (awaitEmotions())) ctrl.setEmotion(em, { intensity });
+          }
+          if (state.anatomy && state.anatomy !== cur.anatomy) {
+            ctrl.setAnatomy(String(state.anatomy) as AnatomyId, { applyLook: false });
+          }
+          if (state.iris && state.iris !== cur.iris) ctrl.setIris(String(state.iris));
+          if (state.skin && state.skin !== cur.skin) ctrl.setSkin(String(state.skin));
+          if (state.organism && state.organism !== cur.organism) ctrl.setOrganism(String(state.organism));
+          if (state.behavior && state.behavior !== cur.behavior) {
+            ctrl.setBehavior(String(state.behavior) as BehaviorModeId);
+          }
+          if (state.render && state.render !== cur.renderMode) {
+            const rm = String(state.render) as RenderModeId;
+            if (['ascii', 'dense', 'punctuation', 'extended', 'alphanumeric', 'etching', 'custom', 'fullcolor-ascii', 'pixel'].includes(rm)) {
+              ctrl.setRenderMode(rm);
+            }
+          }
+          if (state.motion && typeof state.motion === 'object') {
+            ctrl.setConfig({ motion: sanitizeMotion({ ...ctrl.getConfig().motion, ...state.motion }) });
+          }
+        };
+
+        const applyEvent = (ev: any) => {
+          if (!ev || typeof ev !== 'object') return;
+          if (ev.state) applyLook(ev.state);
+          switch (ev.event) {
+            case 'state':
+              applyLook(ev);
+              setStatus(String(ev.state || 'idle'));
+              break;
+            case 'state_changed':
+              setStatus(String(ev.state?.state || 'idle'));
+              break;
+            case 'emotion_changed':
+              if (ev.emotion) ctrl.setEmotion(String(ev.emotion) as EmotionId, { intensity: Number(ev.intensity ?? 0.7) });
+              break;
+            case 'intensity_changed':
+              if (typeof ev.intensity === 'number') ctrl.setIntensity(ev.intensity);
+              break;
+            case 'pulse':
+              if (ev.emotion) ctrl.pulseEmotion(String(ev.emotion) as EmotionId, Number(ev.intensity ?? 0.85), Math.max(0.1, Number(ev.duration_ms ?? 900) / 1000));
+              break;
+            case 'gaze_changed':
+              if (ev.gaze) {
+                const speed = Math.max(0.2, Number(ev.gaze.speed ?? 1));
+                if (ev.gaze.space === 'normalized') ctrl.setTarget(Number(ev.gaze.x ?? 0), Number(ev.gaze.y ?? 0), { duration: 1.4 / speed });
+                else ctrl.lookAt(Number(ev.gaze.x ?? 0) * 0.68, Number(ev.gaze.y ?? 0) * 0.44, { duration: 1.4 / speed });
+              }
+              break;
+            case 'blink':
+              ctrl.blink({ double: Number(ev.count ?? 1) > 1, slow: 1 / Math.max(0.4, Number(ev.speed ?? 1)) });
+              break;
+            case 'tear':
+              ctrl.triggerTear();
+              break;
+            case 'startle':
+              ctrl.startle(Number(ev.intensity ?? 0.9));
+              break;
+            case 'poke':
+              ctrl.poke();
+              break;
+            case 'preset_changed':
+              if (ev.preset) ctrl.applyPreset(String(ev.preset));
+              break;
+            case 'appearance_changed':
+              applyLook(ev.state);
+              break;
+            case 'motion_changed':
+              if (ev.motion && typeof ev.motion === 'object') {
+                ctrl.setConfig({ motion: sanitizeMotion({ ...ctrl.getConfig().motion, ...ev.motion }) });
+              }
+              break;
+            case 'interrupted':
+              setStatus('прервано');
+              break;
+            case 'sequence_started':
+              setStatus(`сценарий: ${ev.sequence_id}`);
+              break;
+            case 'sequence_finished':
+              setStatus('idle');
+              break;
+            default:
+              break;
+          }
+        };
+
+        try {
+          source = new EventSource(`${base}/events`);
+          source.onopen = () => {
+            setConnected(true);
+            setStatus('агент подключён');
+          };
+          source.onerror = () => {
+            setConnected(false);
+            setStatus('ожидание eye-daemon');
+          };
+          source.addEventListener('state', (e: MessageEvent) => {
+            try {
+              const st = JSON.parse(e.data);
+              applyLook(st);
+              setStatus(String(st.state || 'idle'));
+            } catch {
+              /* ignore malformed */
+            }
+          });
+          source.onmessage = (e: MessageEvent) => {
+            try {
+              applyEvent(JSON.parse(e.data));
+            } catch {
+              /* ignore malformed */
+            }
+          };
+          void fetch(`${base}/state`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((st) => {
+              if (st) applyLook(st);
+            })
+            .catch(() => {});
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    return () => {
+      alive = false;
+      source?.close();
+      unsub?.();
+      ctrlRef.current?.dispose();
+      ctrlRef.current = null;
+    };
+  }, []);
+
+  if (error) {
+    return (
+      <div style={{ position: 'fixed', inset: 0, display: 'grid', placeItems: 'center', color: '#fca5a5', fontFamily: 'system-ui', fontSize: 12 }}>
+        UNCANNY EYE: {error}
+      </div>
+    );
+  }
+  if (!controller) {
+    return <div style={{ position: 'fixed', inset: 0, background: 'transparent' }} />;
+  }
+
+  return (
+    <div
+      aria-label="UNCANNY EYE overlay"
+      data-tauri-drag-region
+      style={{
+        position: 'fixed',
+        inset: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'transparent',
+        overflow: 'hidden',
+        userSelect: 'none',
+      }}
+    >
+      <div
+        data-tauri-drag-region
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '100%',
+          filter: 'drop-shadow(0 0 24px rgba(0,0,0,0.45))',
+          WebkitMaskImage:
+            'radial-gradient(ellipse 62% 58% at 50% 50%, #000 42%, rgba(0,0,0,0.92) 58%, transparent 78%)',
+          maskImage:
+            'radial-gradient(ellipse 62% 58% at 50% 50%, #000 42%, rgba(0,0,0,0.92) 58%, transparent 78%)',
+        }}
+      >
+        <EyeCanvas
+          controller={controller}
+          useAtlas
+          auto180Hz
+          className="h-full w-full"
+          ariaStatus={`UNCANNY EYE overlay: ${status}`}
+        />
+      </div>
+      <div
+        aria-live="polite"
+        style={{
+          position: 'absolute',
+          bottom: 10,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          display: 'flex',
+          gap: 8,
+          alignItems: 'center',
+          padding: '4px 10px',
+          borderRadius: 999,
+          background: 'rgba(11,12,14,0.72)',
+          border: '1px solid rgba(255,255,255,0.08)',
+          color: '#9AA3B2',
+          fontFamily: 'ui-sans-serif, system-ui, sans-serif',
+          fontSize: 11,
+          letterSpacing: '0.02em',
+          backdropFilter: 'blur(8px)',
+          pointerEvents: 'none',
+          opacity: connected ? 0.9 : 0.55,
+        }}
+      >
+        <span style={{ width: 6, height: 6, borderRadius: '50%', background: connected ? '#34D399' : '#FBBF24' }} />
+        <span>{status}</span>
+      </div>
+    </div>
+  );
+}
+
+// Canonical list used only for defensive validation before calling WASM.
+function awaitEmotions(): Record<string, true> {
+  return {
+    neutral: true, shock: true, love: true, 'strongly-in-love': true, rage: true, fear: true,
+    focus: true, disgust: true, sadness: true, sleepy: true, hunt: true, dream: true,
+    curiosity: true, suspicion: true, awe: true,
+  };
+}
+
+export default AgentOverlay;

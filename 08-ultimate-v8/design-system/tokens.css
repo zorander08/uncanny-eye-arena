@@ -1,0 +1,81 @@
+/* UNCANNY EYE — design tokens (dark-first, agent studio + overlay)
+ * Source: user references + Gemini design review (gemini_design_answer.md).
+ * Grid 4px; radii 6 (controls) / 10 (panels) / 12 (modals); text contrast >= 4.5:1.
+ */
+:root {
+  --bg-canvas: #0B0C0E;
+  --bg-surface-1: #111317;
+  --bg-surface-2: #171A20;
+  --bg-overlay-glass: rgba(17, 19, 23, 0.78);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #ECEFF4;
+  --text-secondary: #9AA3B2;
+  --text-muted: #636B78;
+  --accent-agent: #7AA2F7;
+  --status-ok: #34D399;
+  --status-warn: #FBBF24;
+  --status-err: #F87171;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-modal: 12px;
+
+  --font-ui: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --text-ui: 14px;
+  --text-ui-sm: 13px;
+  --text-mono: 12px;
+  --leading-ui: 1.45;
+
+  --eye-overlay-size: clamp(140px, 12vw, 220px);
+  --eye-overlay-focus-size: clamp(320px, 28vw, 420px);
+  --eye-overlay-margin: 28px;
+
+  --ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-fast: 140ms;
+  --dur-med: 240ms;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--text-ui);
+  line-height: var(--leading-ui);
+}
+
+/* Accessible focus ring for all interactive controls. */
+:where(button, [role="button"], a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent-agent);
+  outline-offset: 2px;
+}
+
+code,
+pre,
+.mono,
+.numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

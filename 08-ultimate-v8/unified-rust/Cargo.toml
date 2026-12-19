@@ -4,6 +4,7 @@ members = [
     "crates/uncanny-eye-core",
     "crates/uncanny-eye-wasm",
     "crates/uncanny-eye-cli",
+    "crates/uncanny-eye-agent",
 ]
 
 [workspace.package]
