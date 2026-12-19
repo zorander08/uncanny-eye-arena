@@ -1,0 +1,8 @@
+[package]
+name = "uncanny-eye-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core procedural eye anatomy, animation, emotion, and rendering engine for UNCANNY EYE"
+
+[dependencies]

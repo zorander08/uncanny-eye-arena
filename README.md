@@ -2,15 +2,16 @@
 
 Исходники и результаты доработки процедурного глаза UNCANNY EYE для Arena AI (GPT Astra 6.3).
 
-> **Задача на раунд 4 (актуально):** [`TASK_FOR_ASTRA_ROUND4.md`](TASK_FOR_ASTRA_ROUND4.md)  
-> **Короткий промпт для Arena (раунд 4, ChatGPT):** [`PROMPT_FOR_ARENA.md`](PROMPT_FOR_ARENA.md)  
-> Архив заданий: [`TASK_FOR_ASTRA_ROUND3.md`](TASK_FOR_ASTRA_ROUND3.md), [`TASK_FOR_ASTRA_ROUND2.md`](TASK_FOR_ASTRA_ROUND2.md)
+> **Задача на раунд 5 (актуально):** [`TASK_FOR_ASTRA_ROUND5.md`](TASK_FOR_ASTRA_ROUND5.md)  
+> **Короткий промпт для Arena (раунд 5, ChatGPT):** [`PROMPT_FOR_ARENA.md`](PROMPT_FOR_ARENA.md)  
+> Архив заданий: [`TASK_FOR_ASTRA_ROUND4.md`](TASK_FOR_ASTRA_ROUND4.md), [`TASK_FOR_ASTRA_ROUND3.md`](TASK_FOR_ASTRA_ROUND3.md), [`TASK_FOR_ASTRA_ROUND2.md`](TASK_FOR_ASTRA_ROUND2.md)
 
 ## Проекты в репозитории
 
 | Папка | Приоритет | Что это |
 |---|---|---|
-| `06-ultimate-v6/` | **Актуальный результат (раунд 3)** | Ultimate v6 «Hunter» от GPT Astra 6.3: фотореалистичный мужской Hunter Eye, перерисованные feminine/entity, 36 Rust-тестов + 10 Node-тестов, арт-ассет `orbit.luma` (добавлен в репозиторий), визуальные листы. По отзыву пользователя мужской глаз получился слишком реалистичным/узким и плохо читается в ASCII — нужен стилизованный раунд 4. |
+| `07-ultimate-v7/` | **Актуальный результат (раунд 4)** | Ultimate v7 «Stylized Hunter» от GPT Astra 6.3: стилизованный Masculine Hunter Eye без фотореализма/RDR2, шире нейтральное раскрытие, переработан ASCII, 38 Rust-тестов + 11 Node-тестов, 135/135 кадров. Нужен раунд 5: вернуть живые анимации смены эмоций + больше настроек анимации + переделать дашборд + исправить Симпатию (70%→100%) + 180 FPS. |
+| `06-ultimate-v6/` | Предыдущий результат (раунд 3) | Ultimate v6 «Hunter» от GPT Astra 6.3: фотореалистичный мужской Hunter Eye, перерисованные feminine/entity, 36 Rust-тестов + 10 Node-тестов, арт-ассет `orbit.luma` (добавлен в репозиторий), визуальные листы. По отзыву пользователя мужской глаз получился слишком реалистичным/узким и плохо читается в ASCII — нужен стилизованный раунд 4. |
 | `05-ultimate-v5/` | Предыдущий результат (раунд 2) | Ultimate v5 от GPT Astra 6.3: переработан мужской глаз (тяжёлая надбровная дуга, узкая прикрытая щель, без кукольных ресниц/подводки), исправлена логика эмоций (единый маппинг TS↔Rust↔WASM, интенсивность, pulse, autoReturn, консоль), добавлен быстрый выбор анатомии, отполирован UI, 33 Rust-теста + 9 Node-тестов, визуальные листы 3 анатомии × 3 режима × 15 эмоций. |
 | `04-gpt-astra-6.3/` | Предыдущая база (раунд 1) | Результат первого прохода GPT Astra 6.3: новая студия-интерфейс (`src/` + `final-ultimate/`), оптимизации Rust/WASM, 15 эмоций, 8 форм зрачка, 27 радужек, 16 пресетов, без мембраны. |
 | `01-final-v4.2/` | **Основной №1 (референс)** | Финал v4.2.0-final (`2nd-best-eye-v4-3st-try`, «4 hydrogen»). Самый чистый инженерно: модульное zero-dependency Rust-ядро, React/TS UI, 16 пресетов, `GlyphAtlas` + `composite_ascii()`, diff-ANSI, UTF-8-safe буферы, 23 Rust-теста и 5 Node-тестов, скрипты сборки/проверки/бенчмарков. Оценка: **81/100**. |

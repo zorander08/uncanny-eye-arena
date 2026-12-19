@@ -1,0 +1,13 @@
+[package]
+name = "uncanny-eye-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Terminal ASCII/ANSI & Pixel half-block CLI for UNCANNY EYE"
+
+[[bin]]
+name = "uncanny-eye"
+path = "src/main.rs"
+
+[dependencies]
+uncanny-eye-core = { path = "../uncanny-eye-core" }
