@@ -363,7 +363,6 @@ export function AgentShell() {
           });
         }
         if (!saved) applyPhosphorDefaults(ctrl);
-        ctrl.skipBoot();
         ctrlRef.current = ctrl;
         setController(ctrl);
         setConfig(ctrl.getConfig());

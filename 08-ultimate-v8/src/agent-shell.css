@@ -719,4 +719,103 @@
 }
 @media(max-width:370px){.agent-suggestions svg{display:none}.agent-model-wrap{padding-right:2px;margin:0}.agent-model-wrap::after{display:none}}
 @media(max-height:680px){.agent-keyhints{display:none}.agent-composer-wrap{padding-bottom:12px}.agent-suggestions{margin-bottom:8px}.agent-composer textarea{height:32px}}
+/* ---------- Motion layer (Phosphor Console v10): alive UI transitions ---------- */
+.agent-shell .agent-eye-disc {
+  transition: width .8s cubic-bezier(.16, 1, .3, 1), filter .35s ease, opacity .35s ease;
+}
+.agent-shell .agent-eye-cloud {
+  animation: agentEyeStageIn .8s cubic-bezier(.16, 1, .3, 1) both;
+  transition: grid-column .6s cubic-bezier(.16, 1, .3, 1), grid-row .6s cubic-bezier(.16, 1, .3, 1), opacity .45s ease;
+}
+.agent-main.is-split .agent-eye-cloud {
+  animation: agentEyeSplitIn .9s cubic-bezier(.16, 1, .3, 1) both;
+}
+.agent-shell .agent-eye-canvas { transition: filter .3s ease, opacity .3s ease; }
+.agent-chat { transition: opacity .35s ease, padding .55s cubic-bezier(.16, 1, .3, 1); }
+.agent-chat .agent-msg {
+  animation: agentMsgIn .42s cubic-bezier(.16, 1, .3, 1) both;
+}
+.agent-chat .agent-msg.is-user { animation-name: agentMsgUserIn; }
+.agent-chat .agent-msg.is-assistant { animation-name: agentMsgAssistantIn; }
+.agent-thinking { animation: agentThinkIn .24s ease both; }
+.agent-eye-toast {
+  animation: agentToastPop .38s cubic-bezier(.2, 1.35, .35, 1) both;
+  transform-origin: right bottom;
+}
+.agent-settings {
+  animation: agentSettingsIn .32s cubic-bezier(.16, 1, .3, 1) both;
+  transition: opacity .25s ease, transform .3s cubic-bezier(.16, 1, .3, 1);
+}
+.agent-model-menu {
+  animation: agentMenuIn .2s cubic-bezier(.16, 1, .3, 1) both;
+  transform-origin: left bottom;
+}
+.agent-suggestions button {
+  animation: agentSuggestIn .45s cubic-bezier(.16, 1, .3, 1) both;
+  transition: transform .18s ease, background .18s ease, border-color .18s ease, color .18s ease;
+}
+.agent-suggestions button:nth-child(2) { animation-delay: .06s; }
+.agent-suggestions button:nth-child(3) { animation-delay: .12s; }
+.agent-suggestions button:nth-child(4) { animation-delay: .18s; }
+.agent-sidebar button,
+.agent-icon-btn,
+.agent-round-btn,
+.agent-new,
+.agent-side-action,
+.agent-settings-tab,
+.agent-model,
+.agent-send {
+  transition: background .2s ease, border-color .2s ease, color .2s ease, transform .16s cubic-bezier(.2, .8, .2, 1), box-shadow .2s ease, opacity .2s ease;
+}
+.agent-shell button:not(:disabled):active { transform: scale(.97); }
+.agent-sessions button { transition: background .2s ease, color .2s ease, padding-left .25s cubic-bezier(.16, 1, .3, 1); }
+.agent-sessions button.is-active { animation: agentSessionActive .28s ease both; }
+.agent-eye-fps { transition: opacity .3s ease, transform .3s cubic-bezier(.16, 1, .3, 1); }
+.agent-eye-cloud:hover .agent-eye-disc { filter: brightness(1.8) saturate(1.3); }
+
+@keyframes agentEyeStageIn {
+  from { opacity: 0; transform: translateY(16px) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentEyeSplitIn {
+  from { opacity: 0; transform: translateX(36px) scale(.94); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentMsgIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentMsgUserIn {
+  from { opacity: 0; transform: translateY(8px) translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentMsgAssistantIn {
+  from { opacity: 0; transform: translateY(10px) translateX(-12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentThinkIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentToastPop {
+  from { opacity: 0; transform: translateY(10px) scale(.94); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentSettingsIn {
+  from { opacity: 0; transform: translateX(26px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentMenuIn {
+  from { opacity: 0; transform: translateY(6px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentSuggestIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes agentSessionActive {
+  from { opacity: .6; transform: translateX(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
 @media(prefers-reduced-motion:reduce){.agent-shell *{animation:none!important;transition:none!important}}

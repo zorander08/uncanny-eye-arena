@@ -140,7 +140,6 @@ export function AgentOverlay() {
           });
         }
         if (!saved) applyPhosphorDefaults(ctrl);
-        ctrl.skipBoot();
         ctrlRef.current = ctrl;
         cfgRef.current = ctrl.getConfig();
         setController(ctrl);
@@ -327,6 +326,18 @@ export function AgentOverlay() {
           height: '100%',
         }}
       >
+        {/* Soft dark cloud hugging the eye so it stays readable on bright windows. */}
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: '-2%',
+            borderRadius: '50%',
+            background:
+              'radial-gradient(circle at 50% 50%, rgba(3,5,9,0.92) 0%, rgba(3,5,9,0.80) 34%, rgba(3,5,9,0.52) 55%, rgba(3,5,9,0.20) 74%, rgba(3,5,9,0) 90%)',
+            pointerEvents: 'none',
+          }}
+        />
         <div
           style={{
             position: 'relative',
@@ -334,7 +345,7 @@ export function AgentOverlay() {
             height: '100%',
             pointerEvents: 'none',
             filter:
-              'brightness(1.45) drop-shadow(0 1px 0 #000) drop-shadow(1px 0 0 #000)',
+              'brightness(1.45) drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000) drop-shadow(0 0 2px #000) drop-shadow(0 0 5px rgba(0,0,0,0.85))',
           }}
         >
         <EyeCanvas
