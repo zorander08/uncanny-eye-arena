@@ -285,10 +285,10 @@
 }
 
 .agent-empty {
-  max-width: 600px;
-  margin: auto auto 0;
+  max-width: 640px;
+  margin: 54px auto auto;
   text-align: center;
-  padding-bottom: 150px;
+  padding-bottom: 0;
   opacity: 0.92;
 }
 
