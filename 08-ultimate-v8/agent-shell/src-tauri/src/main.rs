@@ -176,9 +176,11 @@ fn find_opencode() -> Option<PathBuf> {
 }
 
 fn run_opencode(prompt: &str, session_id: Option<&str>) -> Result<Value, String> {
+    const SYSTEM_PROMPT: &str = include_str!("../../../AGENT_SYSTEM_PROMPT.md");
     let exe = find_opencode().ok_or_else(|| {
         "OpenCode CLI не найден. Установите opencode или задайте UNCANNY_OPENCODE_BIN.".to_string()
     })?;
+    let full_prompt = format!("{}\n\n---\n\n{}", SYSTEM_PROMPT.trim(), prompt);
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("run").arg("--format").arg("default");
     if let Some(sid) = session_id {
@@ -187,7 +189,7 @@ fn run_opencode(prompt: &str, session_id: Option<&str>) -> Result<Value, String>
             cmd.arg("--session").arg(s);
         }
     }
-    cmd.arg(prompt);
+    cmd.arg(&full_prompt);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

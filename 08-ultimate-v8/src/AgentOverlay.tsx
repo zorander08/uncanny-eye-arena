@@ -11,7 +11,7 @@ import {
   type EyeConfig,
   type RenderModeId,
 } from './eye';
-import { createSyncBridge } from './eye/sync';
+import { createSyncBridge, applyPhosphorDefaults } from './eye/sync';
 import { useVoiceInput } from './eye/voice';
 
 /**
@@ -112,8 +112,15 @@ export function AgentOverlay() {
         }
         if (!saved) {
           ctrl.applyPreset('masc-steel');
-          ctrl.setConfig({ pixelMode: 'hd', emotion: 'neutral', intensity: 0.65 });
+          ctrl.setConfig({
+            renderMode: 'ascii',
+            colorMode: 'amber',
+            pixelMode: 'hd',
+            emotion: 'neutral',
+            intensity: 0.65,
+          });
         }
+        applyPhosphorDefaults(ctrl);
         ctrl.skipBoot();
         ctrlRef.current = ctrl;
         cfgRef.current = ctrl.getConfig();
@@ -297,7 +304,7 @@ export function AgentOverlay() {
           position: 'relative',
           width: '100%',
           height: '100%',
-          filter: 'drop-shadow(0 0 24px rgba(0,0,0,0.45))',
+          filter: 'drop-shadow(0 2px 10px rgba(0,0,0,0.5))',
           WebkitMaskImage:
             'radial-gradient(ellipse 62% 58% at 50% 50%, #000 42%, rgba(0,0,0,0.92) 58%, transparent 78%)',
           maskImage:
@@ -321,11 +328,11 @@ export function AgentOverlay() {
       <div
         style={{
           position: 'absolute',
-          right: 16,
-          bottom: 52,
+          right: 12,
+          bottom: 40,
           display: 'flex',
           flexDirection: 'column',
-          gap: 8,
+          gap: 4,
         }}
       >
         <button
@@ -334,19 +341,18 @@ export function AgentOverlay() {
           aria-label="Настройки глаза"
           onClick={openStudio}
           style={{
-            width: 36,
-            height: 36,
-            borderRadius: '50%',
+            width: 30,
+            height: 30,
+            borderRadius: 2,
             display: 'grid',
             placeItems: 'center',
-            color: '#c6d4ee',
-            background: 'rgba(16,20,28,0.86)',
-            border: '1px solid rgba(255,255,255,0.14)',
-            boxShadow: '0 6px 18px rgba(0,0,0,0.42)',
+            color: '#b4b0a3',
+            background: 'rgba(14, 16, 13, 0.92)',
+            border: '1px solid #353a2e',
             cursor: 'pointer',
           }}
         >
-          <Settings size={17} />
+          <Settings size={15} />
         </button>
         <button
           type="button"
@@ -357,15 +363,14 @@ export function AgentOverlay() {
             void voice.start();
           }}
           style={{
-            width: 36,
-            height: 36,
-            borderRadius: '50%',
+            width: 30,
+            height: 30,
+            borderRadius: 2,
             display: 'grid',
             placeItems: 'center',
-            color: voice.state === 'listening' ? '#0b1410' : '#c6d4ee',
-            background: voice.state === 'listening' ? '#34d399' : 'rgba(16,20,28,0.86)',
-            border: '1px solid rgba(255,255,255,0.14)',
-            boxShadow: '0 6px 18px rgba(0,0,0,0.42)',
+            color: voice.state === 'listening' ? '#10130d' : '#b4b0a3',
+            background: voice.state === 'listening' ? '#8fbf8a' : 'rgba(14, 16, 13, 0.92)',
+            border: voice.state === 'listening' ? '1px solid #8fbf8a' : '1px solid #353a2e',
             cursor: 'pointer',
           }}
         >
@@ -376,30 +381,29 @@ export function AgentOverlay() {
         aria-live="polite"
         style={{
           position: 'absolute',
-          bottom: 10,
+          bottom: 8,
           left: '50%',
           transform: 'translateX(-50%)',
           display: 'flex',
-          gap: 8,
+          gap: 7,
           alignItems: 'center',
-          padding: '4px 10px',
-          borderRadius: 999,
-          background: 'rgba(11,12,14,0.72)',
-          border: '1px solid rgba(255,255,255,0.08)',
-          color: '#9AA3B2',
-          fontFamily: 'ui-sans-serif, system-ui, sans-serif',
-          fontSize: 11,
-          letterSpacing: '0.02em',
-          backdropFilter: 'blur(8px)',
+          padding: '3px 8px',
+          borderRadius: 2,
+          background: 'rgba(14, 16, 13, 0.88)',
+          border: '1px solid #23261f',
+          color: '#878579',
+          fontFamily: '"IBM Plex Mono", ui-monospace, Consolas, monospace',
+          fontSize: 10,
+          letterSpacing: '0.03em',
           pointerEvents: 'none',
-          opacity: connected ? 0.9 : 0.55,
+          opacity: connected ? 0.94 : 0.6,
         }}
       >
-        <span style={{ width: 6, height: 6, borderRadius: '50%', background: connected ? '#34D399' : '#FBBF24' }} />
+        <span style={{ width: 5, height: 5, borderRadius: 1, background: connected ? '#8fbf8a' : '#d7a35a' }} />
         <span>{status}</span>
         {voice.interim && <span style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{voice.interim}</span>}
         {fps.hz > 0 && (
-          <span style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontVariantNumeric: 'tabular-nums', color: fps.hz >= 175 ? '#34D399' : fps.hz >= 115 ? '#9AA3B2' : '#FBBF24' }}>
+          <span style={{ fontVariantNumeric: 'tabular-nums', color: fps.hz >= 175 ? '#8fbf8a' : fps.hz >= 115 ? '#b4b0a3' : '#d7a35a' }}>
             {fps.hz} Hz{fps.ms > 0 ? ` · ${fps.ms} ms` : ''}
           </span>
         )}

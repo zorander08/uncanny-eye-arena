@@ -28,7 +28,7 @@ import {
   type EyeTelemetry,
   type RenderModeId,
 } from './eye';
-import { createSyncBridge, subscribeVoice } from './eye/sync';
+import { createSyncBridge, applyPhosphorDefaults, subscribeVoice } from './eye/sync';
 import { useVoiceInput } from './eye/voice';
 import './agent-shell.css';
 
@@ -178,8 +178,15 @@ export function AgentShell() {
         }
         if (!saved) {
           ctrl.applyPreset('masc-steel');
-          ctrl.setConfig({ pixelMode: 'hd', emotion: 'neutral', intensity: 0.78 });
+          ctrl.setConfig({
+            renderMode: 'ascii',
+            colorMode: 'amber',
+            pixelMode: 'hd',
+            emotion: 'neutral',
+            intensity: 0.78,
+          });
         }
+        applyPhosphorDefaults(ctrl);
         ctrl.skipBoot();
         ctrlRef.current = ctrl;
         setController(ctrl);
@@ -318,7 +325,7 @@ export function AgentShell() {
           </span>
           <div>
             <strong>UNCANNY EYE</strong>
-            <small>OpenCode Agent</small>
+            <small>local agent / standalone</small>
           </div>
         </div>
         <button className="agent-new" type="button" onClick={newSession}>
@@ -326,7 +333,7 @@ export function AgentShell() {
           Новая сессия
           <kbd>Ctrl N</kbd>
         </button>
-        <div className="agent-side-label">Недавние сессии</div>
+        <div className="agent-side-label">Sessions</div>
         <nav className="agent-sessions" aria-label="Список сессий">
           {sessions.map((s) => (
             <button
@@ -374,7 +381,7 @@ export function AgentShell() {
           <div className="agent-title">
             <span className="agent-session-title">{activeTitle}</span>
             <span className="agent-badge">
-              <Sparkles size={12} /> gpt-6.3-astra-medium
+              <Sparkles size={12} /> uncanny-agent
             </span>
           </div>
           <div className="agent-top-actions">
@@ -385,9 +392,9 @@ export function AgentShell() {
         <section className="agent-chat" aria-live="polite" ref={chatRef}>
           {messages.length === 0 ? (
             <div className="agent-empty">
-              <span className="agent-kicker">АГЕНТСКАЯ СРЕДА</span>
-              <h1>Глаз реагирует на курсор и твой запрос</h1>
-              <p>Отправь первое сообщение — глаз плавно переместится в правый верхний угол и останется рядом с диалогом.</p>
+              <span className="agent-kicker">UNCANNY EYE / TERMINAL AGENT</span>
+              <h1>Терминальный агент с живым глазом</h1>
+              <p>ASCII-глаз следит за курсором и реагирует на каждое действие. Отправь первое сообщение — он плавно переместится в правый верхний угол.</p>
             </div>
           ) : (
             messages.map((m) => (
@@ -412,6 +419,7 @@ export function AgentShell() {
         </section>
 
         <div className={`agent-eye-cloud ${docked ? 'is-docked' : ''}`} data-docked={docked ? '1' : '0'}>
+          <div className="agent-eye-reticle" aria-hidden="true" />
           <div className="agent-eye-aura" aria-hidden="true" />
           <div className="agent-eye-disc">
             {controller ? (
@@ -449,9 +457,9 @@ export function AgentShell() {
               <Settings size={16} />
             </button>
           </div>
-          {telemetry && docked && (
+          {telemetry && (
             <span className="agent-eye-fps">
-              {Math.round(telemetry.fps || 0)} Hz
+              {config?.renderMode ?? 'ascii'} · {Math.round(telemetry.fps || 0)} Hz
             </span>
           )}
           {(voice.interim || micNote) && (
@@ -510,7 +518,7 @@ export function AgentShell() {
                 </button>
                 <span className="agent-model">
                   <span className="dot" />
-                  opencode · general
+                  local agent
                   <ChevronDown size={13} />
                 </span>
               </div>

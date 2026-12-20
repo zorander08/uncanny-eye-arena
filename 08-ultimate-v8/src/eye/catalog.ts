@@ -242,7 +242,7 @@ export const DEFAULT_CONFIG: EyeConfig = {
   behavior: 'follow',
   autonomous: true,
 
-  renderMode: 'pixel',
+  renderMode: 'ascii',
   customGlyphs: '@ # $ % & * + = - / \\ | ~ ^ < >',
   customAutoSort: true,
   customInvert: false,
@@ -252,7 +252,7 @@ export const DEFAULT_CONFIG: EyeConfig = {
   pixelSmoothing: true,
   pixelGrid: false,
 
-  colorMode: 'truecolor',
+  colorMode: 'amber',
   cellFill: 'veil',
   backdrop: 'auto',
 

@@ -137,10 +137,13 @@ test('Controller: all pupil shapes survive validation, frame views invalidate on
       assert.equal(IRIS_LIST[26].id,'celestial-jade');
       assert.equal(EMOTION_LIST.length,15);
       assert.equal(BUILTIN_PRESETS.length,16);
+      assert.equal(ctrl.getConfig().renderMode,'ascii');
+      assert.equal(ctrl.getConfig().colorMode,'amber');
       for (const pupilShape of Object.keys(PUPIL_INDEX)) {
         ctrl.setAnatomyParams({pupilShape},'feminine');
         assert.equal(ctrl.getConfig().anatomyParams.feminine.pupilShape,pupilShape);
       }
+      ctrl.setConfig({renderMode:'pixel',pixelMode:'halfblock'});
       ctrl.stepAndShade(64,24,128,96,2,4,1,1/144);
       const frame = ctrl.readPixelFrame();
       assert.equal(ctrl.readPixelFrame().rgba,frame.rgba);

@@ -28,3 +28,13 @@
 - `npm run build` — ок (`dist/index.html` ≈ 1.07 MB);
 - `node --test tests/eye.test.mjs` — 12/12;
 - `cargo check` / `cargo build --release` в `agent-shell/src-tauri` — ок; свежий `uncanny-eye-shell.exe` лежит в `agent-shell/bin/` и `artifacts/agent-shell/`.
+
+## Phosphor Console + terminal default (v9)
+
+- New design system: warm graphite surfaces, hairline rules, IBM Plex Mono chrome,
+  single amber accent, 2–4px radii, no gradients/glass/glow. Tokens live in
+  `src/tokens.css` and mirror `design-system/tokens.css`.
+- Default look for fresh and existing installs is ASCII + amber (`applyPhosphorDefaults`
+  migrates existing localStorage once). Overlay buttons and status pill restyled to match.
+- Compact system prompt: `AGENT_SYSTEM_PROMPT.md` is bundled into the desktop shell
+  via `include_str!` and prepended to every agent prompt.

@@ -1,45 +1,50 @@
-/* UNCANNY EYE — design tokens (dark-first, agent studio + overlay)
- * Source: user references + Gemini design review (gemini_design_answer.md).
- * Grid 4px; radii 6 (controls) / 10 (panels) / 12 (modals); text contrast >= 4.5:1.
+/* UNCANNY EYE — Phosphor Console design tokens.
+ * Warm graphite surfaces, hairline rules, monospaced chrome, one amber accent.
+ * Grid 4px; radii 2 (controls) / 4 (panels) / 4 (modals).
+ * Text contrast >= 4.5:1 on canvas and panel surfaces.
  */
 :root {
-  --bg-canvas: #0B0C0E;
-  --bg-surface-1: #111317;
-  --bg-surface-2: #171A20;
-  --bg-overlay-glass: rgba(17, 19, 23, 0.78);
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --text-primary: #ECEFF4;
-  --text-secondary: #9AA3B2;
-  --text-muted: #636B78;
-  --accent-agent: #7AA2F7;
-  --status-ok: #34D399;
-  --status-warn: #FBBF24;
-  --status-err: #F87171;
+  --bg-canvas: #0a0b09;
+  --bg-surface-1: #0e100d;
+  --bg-surface-2: #131611;
+  --bg-surface-3: #171b14;
+  --bg-overlay: rgba(14, 16, 13, 0.92);
+  --border-subtle: #23261f;
+  --border-strong: #353a2e;
+  --text-primary: #e9e5da;
+  --text-secondary: #b4b0a3;
+  --text-muted: #878579;
+  --text-faint: #5f5e56;
+  --accent-agent: #d7a35a;
+  --accent-dim: rgba(215, 163, 90, 0.12);
+  --accent-line: rgba(215, 163, 90, 0.42);
+  --status-ok: #8fbf8a;
+  --status-warn: #d7a35a;
+  --status-err: #d97b6c;
 
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-6: 24px;
-  --radius-control: 6px;
-  --radius-panel: 10px;
-  --radius-modal: 12px;
+  --radius-control: 2px;
+  --radius-panel: 4px;
+  --radius-modal: 4px;
 
-  --font-ui: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
-  --text-ui: 14px;
-  --text-ui-sm: 13px;
-  --text-mono: 12px;
-  --leading-ui: 1.45;
+  --font-ui: "Manrope", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --text-ui: 13.5px;
+  --text-ui-sm: 12px;
+  --text-mono: 11px;
+  --leading-ui: 1.55;
 
   --eye-overlay-size: clamp(140px, 12vw, 220px);
   --eye-overlay-focus-size: clamp(320px, 28vw, 420px);
-  --eye-overlay-margin: 28px;
+  --eye-overlay-margin: 24px;
 
-  --ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --dur-fast: 140ms;
-  --dur-med: 240ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur-med: 220ms;
 }
 
 * {
@@ -67,6 +72,11 @@ pre,
 .numeric {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: rgba(215, 163, 90, 0.28);
+  color: #fff;
 }
 
 @media (prefers-reduced-motion: reduce) {

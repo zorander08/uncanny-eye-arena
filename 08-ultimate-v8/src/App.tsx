@@ -16,7 +16,7 @@ import {
   type InspectorTab,
   type LogEntry,
 } from './eye';
-import { createSyncBridge } from './eye/sync';
+import { createSyncBridge, applyPhosphorDefaults } from './eye/sync';
 
 function downloadBlob(content: BlobPart, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -104,8 +104,9 @@ export function App() {
         }
         if (!saved) {
           ctrl.applyPreset('masc-steel');
-          ctrl.setConfig({ pixelMode: 'hd', emotion: 'neutral' });
+          ctrl.setConfig({ renderMode: 'ascii', colorMode: 'amber', pixelMode: 'hd', emotion: 'neutral' });
         }
+        applyPhosphorDefaults(ctrl);
         if (prefersReduced) {
           ctrl.setConfig({ speed: 0.45, organicity: 0.25, blinkRate: 0.5 });
         }
