@@ -116,18 +116,30 @@ fn spawn_cursor_tracker(handle: AppHandle) {
             let ok = unsafe { win_cursor::GetCursorPos(&mut pt) } != 0;
             if ok && (pt.x, pt.y) != last {
                 last = (pt.x, pt.y);
+                let mut payload = json!({ "x": pt.x, "y": pt.y });
                 if let Some(win) = handle.get_webview_window("overlay") {
                     if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
                         let w = size.width.max(1) as f64;
                         let h = size.height.max(1) as f64;
                         let nx = (((pt.x - pos.x) as f64 / w) * 2.0 - 1.0).clamp(-1.0, 1.0);
                         let ny = (((pt.y - pos.y) as f64 / h) * 2.0 - 1.0).clamp(-1.0, 1.0);
-                        let _ = handle.emit(
-                            "cursor-gaze",
-                            json!({ "nx": nx, "ny": ny, "x": pt.x, "y": pt.y }),
-                        );
+                        payload["nx"] = json!(nx);
+                        payload["ny"] = json!(ny);
                     }
                 }
+                if let Some(win) = handle.get_webview_window("dashboard") {
+                    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
+                        let scale = win.scale_factor().unwrap_or(1.0).max(0.25);
+                        let w = size.width.max(1) as f64 / scale;
+                        let h = size.height.max(1) as f64 / scale;
+                        let lx = pt.x as f64 / scale - pos.x as f64 / scale;
+                        let ly = pt.y as f64 / scale - pos.y as f64 / scale;
+                        // Window-local CSS pixels so the shell can aim from the
+                        // eye's real center toward the global cursor.
+                        payload["dashboard"] = json!({ "x": lx, "y": ly, "w": w, "h": h });
+                    }
+                }
+                let _ = handle.emit("cursor-gaze", payload);
             }
             thread::sleep(Duration::from_millis(16));
         }

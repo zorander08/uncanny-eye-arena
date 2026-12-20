@@ -207,7 +207,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       const paused = controller.isPaused();
       const pauseChanged = paused !== lastPaused;
       lastPaused = paused;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
       if (
         paused &&
         canvas.width === Math.round(w * dpr) &&
@@ -243,15 +243,13 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       const adaptiveFactor = auto180Ref.current ? qualityScale : quality;
       controller.setQualityScale(isPixel && cfg.pixelMode === 'hd' ? adaptiveFactor : 1);
 
+      const targetCols =
+        w < 240 ? 104 : w < 640 ? 116 : Math.min(190, Math.max(140, w / 6.2));
       const base = isPixel
         ? Math.min(6.0, Math.max(2.6, w / 210))
-        : w < 200
-          ? Math.min(7.4, Math.max(3.6, w / 184))
-          : w < 560
-            ? Math.min(9.6, Math.max(5.2, w / 68))
-            : Math.min(7.4, Math.max(3.6, w / 184));
+        : w / targetCols;
       const cellW = Math.max(
-        isPixel ? 2.2 : 3.4,
+        isPixel ? 2.2 : 1.15,
         base /
           Math.max(0.55, cfg.density) /
           (isPixel && cfg.pixelMode === 'hd' ? 1 : Math.max(0.55, adaptiveFactor)),

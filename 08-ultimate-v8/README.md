@@ -52,3 +52,9 @@ file attachments, model dropdown, microphone input and keyboard shortcuts.
 Fresh installs default to crisp ASCII (`renderMode: 'ascii'`, truecolor iris)
 with a large centered eye that tracks the cursor and docks top-right after the
 first message. See `AGENT_SHELL.md` and `AGENT_SYSTEM_PROMPT.md`.
+
+## Local OpenRouter + reading eye (v9)
+
+- **Local OpenRouter** provider in the model menu (`local-router`): set `UNCANNY_LOCAL_API_KEY`, optional `UNCANNY_LOCAL_URL` (default `http://127.0.0.1:20128/v1`) and `UNCANNY_LOCAL_MODEL` (default `auto/best-fast`). Key stays in user environment, never in git.
+- Global cursor tracking (`cursor-gaze` window-local coords), split chat/eye layout after the first message, large sharp ASCII eye, reading-scan of answers, answer toast near the eye, overlay dark halo + glyph outline for light backgrounds, 80/30 FPS governor.
+- Compact system prompt `AGENT_SYSTEM_PROMPT.md` + four short skills in `skills/` for local 32–64k models.

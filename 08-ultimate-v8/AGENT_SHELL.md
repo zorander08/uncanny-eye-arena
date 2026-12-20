@@ -54,3 +54,12 @@
 - `cargo build --release --manifest-path agent-shell/src-tauri/Cargo.toml` — ок;
   exe копируется в `agent-shell/bin/uncanny-eye-shell.exe` и
   `C:\Users\zorander\Downloads\uncanny-eye\artifacts\agent-shell\`.
+
+## Local OpenRouter и агентское чтение (v9+)
+
+- В меню модели добавлен провайдер **Local OpenRouter** (`local-router`): OpenAI-совместимый endpoint по `UNCANNY_LOCAL_URL` (по умолчанию `http://127.0.0.1:20128/v1`), ключ в `UNCANNY_LOCAL_API_KEY` (не хранится в репозитории), модель в `UNCANNY_LOCAL_MODEL` (по умолчанию `auto/best-fast`). Поддерживается fallback на `reasoning_content` / `reasoning`, если `content` пуст.
+- Глаз следит за глобальным курсором (Win32 `GetCursorPos` → Tauri `cursor-gaze` с window-local координатами для `dashboard` и `overlay`), учитывая фактический центр глаза на экране. Приоритет: управление агента/чтение > курсор; после ответа глаз сканирует строки ответа (reading gaze) и возвращается к курсору.
+- Split-layout после первого сообщения: чат слева, крупный ASCII-глаз справа; количество колонок повышено (~104–190), DPR 2–3; по умолчанию ASCII.
+- Тост `.agent-eye-toast` у глаза показывает превью ответа агента.
+- Overlay: тёмное радиальное облако + чёрная обводка глифов для читаемости на светлом фоне; 80 FPS при активности / 30 FPS в простое.
+- Сжатый `AGENT_SYSTEM_PROMPT.md` под контекст 32–64k и короткие навыки в `skills/`: `eye-control`, `cursor-awareness`, `overlay-interaction`, `agent-communication`.

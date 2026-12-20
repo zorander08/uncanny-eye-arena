@@ -78,6 +78,11 @@ fn provider_of(model: Option<&str>) -> &'static str {
         "openai"
     } else if m.starts_with("ollama") {
         "ollama"
+    } else if m == "local-router" || m == "localrouter" || m == "openrouter" || m == "localhost"
+        || m.starts_with("local-router")
+        || m.starts_with("openrouter/")
+    {
+        "localrouter"
     } else {
         "builtin"
     }
@@ -87,6 +92,24 @@ fn builtin_reply(prompt: &str) -> (String, Option<&'static str>, f32, Option<&'s
     let p = prompt.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| p.contains(w));
 
+    if has(&["посмотри влево", "глянь влево", "look left"]) {
+        return ("Смотрю влево.".to_string(), Some("focus"), 0.86, Some("look_left"));
+    }
+    if has(&["посмотри вправо", "глянь вправо", "look right"]) {
+        return ("Смотрю вправо.".to_string(), Some("focus"), 0.86, Some("look_right"));
+    }
+    if has(&["посмотри вверх", "глянь вверх", "look up"]) {
+        return ("Поднимаю взгляд вверх.".to_string(), Some("focus"), 0.86, Some("look_up"));
+    }
+    if has(&["посмотри вниз", "глянь вниз", "look down"]) {
+        return ("Опускаю взгляд вниз.".to_string(), Some("focus"), 0.86, Some("look_down"));
+    }
+    if has(&["смотри на курсор", "следи за курсором", "follow cursor"]) {
+        return ("Возвращаюсь к слежению за курсором.".to_string(), Some("neutral"), 0.78, Some("follow_cursor"));
+    }
+    if has(&["моргни", "blink"]) {
+        return ("Моргаю.".to_string(), None, 0.86, Some("blink"));
+    }
     if has(&["открой настрой", "открыть настрой", "settings", "настройки глаза"]) {
         return (
             "Открываю панель настроек глаза. Здесь можно сменить анатомию, радужку, цвет, рендер и движение.".to_string(),
@@ -227,8 +250,47 @@ fn call_external(provider: &str, prompt: &str) -> Result<String, String> {
         "gemini" => call_gemini(prompt),
         "openai" => call_openai(prompt),
         "ollama" => call_ollama(prompt),
+        "localrouter" => call_localrouter(prompt),
         _ => Err("провайдер не поддерживается".to_string()),
     }
+}
+
+fn call_localrouter(prompt: &str) -> Result<String, String> {
+    let base = env_first(&["UNCANNY_LOCAL_URL"])
+        .unwrap_or_else(|| "http://127.0.0.1:20128/v1".to_string());
+    let url = if base.ends_with("/chat/completions") {
+        base
+    } else if base.ends_with('/') {
+        format!("{}chat/completions", base)
+    } else {
+        format!("{}/chat/completions", base)
+    };
+    let key = env_first(&[
+        "UNCANNY_LOCAL_API_KEY",
+        "LOCAL_OPENROUTER_API_KEY",
+        "OPENROUTER_API_KEY",
+    ])
+    .ok_or_else(|| "не задан UNCANNY_LOCAL_API_KEY".to_string())?;
+    let model = env_first(&["UNCANNY_LOCAL_MODEL"]).unwrap_or_else(|| "auto/best-fast".to_string());
+    let body = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": SYSTEM_PROMPT.trim() },
+            { "role": "user", "content": prompt }
+        ],
+        "temperature": 0.7,
+        "max_tokens": 1024,
+        "stream": false
+    });
+    let resp = post_json(&url, &[("Authorization", &format!("Bearer {}", key))], &body)?;
+    let msg = &resp["choices"][0]["message"];
+    let text = msg["content"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| msg["reasoning_content"].as_str().filter(|s| !s.trim().is_empty()))
+        .or_else(|| msg["reasoning"].as_str().filter(|s| !s.trim().is_empty()))
+        .ok_or_else(|| "Local OpenRouter вернул ответ без текста".to_string())?;
+    Ok(text.to_string())
 }
 
 fn env_first(keys: &[&str]) -> Option<String> {
@@ -321,6 +383,8 @@ fn post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Value,
         "90",
         "-X",
         "POST",
+        "--data-binary",
+        "@-",
         "-H",
         "Content-Type: application/json",
     ]);
@@ -346,10 +410,12 @@ fn post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Value,
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if !out.status.success() {
-        let detail = if !stderr.trim().is_empty() {
+        let detail = if !stdout.trim().is_empty() {
+            stdout.trim().chars().take(240).collect::<String>()
+        } else if !stderr.trim().is_empty() {
             stderr.trim().to_string()
         } else {
-            stdout.trim().chars().take(240).collect::<String>()
+            "пустой ответ".to_string()
         };
         return Err(format!("HTTP ошибка: {}", detail));
     }
@@ -367,6 +433,8 @@ mod tests {
         assert_eq!(provider_of(Some("gemini-2.5-flash")), "gemini");
         assert_eq!(provider_of(Some("gpt-4.1-mini")), "openai");
         assert_eq!(provider_of(Some("ollama:qwen")), "ollama");
+        assert_eq!(provider_of(Some("local-router")), "localrouter");
+        assert_eq!(provider_of(Some("openrouter")), "localrouter");
     }
 
     #[test]

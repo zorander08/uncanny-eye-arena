@@ -57,6 +57,7 @@ const AGENT_MODELS: AgentModel[] = [
   { id: 'ollama', label: 'Ollama', hint: 'локальная модель · 127.0.0.1:11434' },
   { id: 'gemini', label: 'Google AI Studio', hint: 'Gemini · ключ GEMINI_API_KEY' },
   { id: 'openai', label: 'ChatGPT', hint: 'OpenAI · ключ OPENAI_API_KEY' },
+  { id: 'local-router', label: 'Local OpenRouter', hint: '127.0.0.1:20128 · auto/best-fast' },
 ];
 
 type AgentWorkspace = {
@@ -233,11 +234,76 @@ export function AgentShell() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Встроенный агент готов');
   const [micNote, setMicNote] = useState('');
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const chatRef = useRef<HTMLDivElement>(null);
+  const eyeRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const ctrlRef = useRef<EyeController | null>(null);
+  const cursorRef = useRef<{ x: number; y: number } | null>(null);
+  const busyRef = useRef(false);
+  const holdUntilRef = useRef(0);
+  const readTimerRef = useRef<number | null>(null);
   const messages = history[activeSession] ?? [];
+
+  const aimAtPoint = useCallback((cx: number, cy: number, duration = 0.22) => {
+    const ctrl = ctrlRef.current;
+    if (!ctrl) return;
+    const r = eyeRef.current?.getBoundingClientRect();
+    const ex = r ? r.left + r.width / 2 : window.innerWidth * 0.5;
+    const ey = r ? r.top + r.height / 2 : window.innerHeight * 0.5;
+    const nx = Math.max(-1, Math.min(1, (cx - ex) / Math.max(160, window.innerWidth * 0.42)));
+    const ny = Math.max(-1, Math.min(1, (cy - ey) / Math.max(140, window.innerHeight * 0.42)));
+    ctrl.setTarget(nx, ny, { duration });
+  }, []);
+
+  const stopReading = useCallback(() => {
+    if (readTimerRef.current !== null) {
+      window.clearInterval(readTimerRef.current);
+      readTimerRef.current = null;
+    }
+  }, []);
+
+  const lookAtElement = useCallback(
+    (el: Element | null, holdMs = 850) => {
+      if (!el || busyRef.current) return;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      holdUntilRef.current = performance.now() + holdMs;
+      aimAtPoint(r.left + r.width * 0.55, r.top + r.height * 0.5, 0.24);
+    },
+    [aimAtPoint],
+  );
+
+  const readElement = useCallback(
+    (el: HTMLElement | null, durationMs = 2300) => {
+      stopReading();
+      if (!el) return;
+      const started = performance.now();
+      holdUntilRef.current = started + durationMs + 350;
+      const tick = () => {
+        const now = performance.now();
+        const p = Math.min(1, (now - started) / durationMs);
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          // Text-crawler style: sweep left→right down the answer text.
+          const lines = Math.max(2, Math.min(14, Math.round(r.height / 26)));
+          const local = p * lines;
+          const line = Math.min(lines - 1, Math.floor(local));
+          const frac = local - line;
+          aimAtPoint(
+            r.left + 18 + Math.max(0, r.width - 36) * frac,
+            r.top + ((line + 0.5) / lines) * r.height,
+            0.11,
+          );
+        }
+        if (p >= 1) stopReading();
+      };
+      tick();
+      readTimerRef.current = window.setInterval(tick, 110);
+    },
+    [aimAtPoint, stopReading],
+  );
 
   const voice = useVoiceInput({
     onText: (text) => {
@@ -255,6 +321,7 @@ export function AgentShell() {
     let detachSync: (() => void) | null = null;
     let unsub: (() => void) | null = null;
     let unsubVoice: (() => void) | null = null;
+    let unlistenCursor: (() => void) | null = null;
 
     const saved = loadSavedConfig();
     EyeController.create(saved ?? undefined)
@@ -292,26 +359,50 @@ export function AgentShell() {
       promptRef.current?.focus();
     });
 
-    // Local cursor follow in the agent workspace.
-    const onMove = (e: PointerEvent) => {
-      const ctrl = ctrlRef.current;
-      if (!ctrl) return;
-      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-      const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
-      ctrl.setTarget(nx, ny, { duration: 0.35 });
+    // Cursor-follow relative to the eye's actual center: global Win32 cursor
+    // events from Tauri (window-local CSS px for this dashboard), plus local
+    // pointer fallback for browser previews. Agent control and reading pauses
+    // temporarily take priority; afterwards the eye returns to the cursor.
+    const followPoint = (x: number, y: number, duration = 0.22) => {
+      cursorRef.current = { x, y };
+      if (busyRef.current || performance.now() < holdUntilRef.current) return;
+      aimAtPoint(x, y, duration);
     };
+    const onMove = (e: PointerEvent) => followPoint(e.clientX, e.clientY, 0.25);
     window.addEventListener('pointermove', onMove, { passive: true });
+
+    const tauri = (window as any).__TAURI__;
+    if (tauri?.event?.listen) {
+      tauri.event
+        .listen('cursor-gaze', (event: { payload?: any }) => {
+          const d = event?.payload?.dashboard ?? event?.payload;
+          if (d && typeof d.x === 'number' && typeof d.y === 'number') followPoint(d.x, d.y, 0.22);
+        })
+        .then((un: () => void) => {
+          if (alive) unlistenCursor = un;
+          else un();
+        })
+        .catch(() => {});
+    }
 
     return () => {
       alive = false;
       window.removeEventListener('pointermove', onMove);
+      unlistenCursor?.();
+      if (readTimerRef.current !== null) window.clearInterval(readTimerRef.current);
       unsubVoice?.();
       detachSync?.();
       unsub?.();
       ctrlRef.current?.dispose();
       ctrlRef.current = null;
     };
-  }, []);
+  }, [aimAtPoint]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     const el = chatRef.current;
@@ -354,10 +445,13 @@ export function AgentShell() {
     setPrompt('');
     setAttachments([]);
     setDocked(false);
+    stopReading();
+    holdUntilRef.current = 0;
+    setToast(null);
     ctrlRef.current?.setEmotion('neutral', { intensity: 0.78 });
     setStatus('Новая сессия');
     promptRef.current?.focus();
-  }, []);
+  }, [stopReading]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -401,6 +495,10 @@ export function AgentShell() {
       appendMessage(sid, { id: uid(), role: 'user', text: `${typed}${suffix}` });
       setPrompt('');
       setAttachments([]);
+      busyRef.current = true;
+      holdUntilRef.current = performance.now() + 120000;
+      stopReading();
+      setToast(null);
       setBusy(true);
       setDocked(true);
       setStatus(`${modelInfo.label} работает...`);
@@ -434,6 +532,24 @@ export function AgentShell() {
             }
             if (result.action === 'open_settings') setSettingsOpen(true);
             if (result.action === 'close_settings') setSettingsOpen(false);
+            if (ctrl && typeof result.action === 'string') {
+              const act = result.action;
+              const gaze: Record<string, [number, number]> = {
+                look_left: [-0.85, 0],
+                look_right: [0.85, 0],
+                look_up: [0, -0.85],
+                look_down: [0, 0.85],
+              };
+              if (gaze[act]) {
+                holdUntilRef.current = performance.now() + 2600;
+                ctrl.setTarget(gaze[act][0], gaze[act][1], { duration: 0.32 });
+              } else if (act === 'follow_cursor') {
+                holdUntilRef.current = 0;
+                if (cursorRef.current) aimAtPoint(cursorRef.current.x, cursorRef.current.y, 0.25);
+              } else if (act === 'blink') {
+                ctrl.blink({});
+              }
+            }
           }
         }
       } catch (err) {
@@ -445,9 +561,19 @@ export function AgentShell() {
         reply = ctrl ? localAgentReply(typed, ctrl) : 'Готово.';
         appliedEmotion = true;
       }
-      appendMessage(sid, { id: uid(), role: 'assistant', text: reply });
+      const assistantId = uid();
+      appendMessage(sid, { id: assistantId, role: 'assistant', text: reply });
+      busyRef.current = false;
       setBusy(false);
       setStatus('Готов к работе');
+      setToast({ id: Date.now(), text: reply.replace(/\s+/g, ' ').trim().slice(0, 220) });
+      holdUntilRef.current = performance.now() + 2700;
+      window.setTimeout(() => {
+        const bubble = document.querySelector(
+          `[data-msg-id="${assistantId}"] .agent-bubble`,
+        ) as HTMLElement | null;
+        readElement(bubble, 2300);
+      }, 60);
       if (ctrl && !appliedEmotion) {
         const p = typed.toLowerCase();
         if (!/(злост|гнев|ярост|rage|восторг|благогов|awe|любов|симпат|love|страх|fear|любопыт|curios|подозр|suspicion|спокой|neutral|фокус|focus|сон|sleep)/.test(p)) {
@@ -456,7 +582,7 @@ export function AgentShell() {
       }
       window.setTimeout(() => promptRef.current?.focus(), 30);
     },
-    [activeSession, appendMessage, attachments, busy, model, modelInfo.label, prompt],
+    [activeSession, aimAtPoint, appendMessage, attachments, busy, model, modelInfo.label, prompt, readElement, stopReading],
   );
 
   const pickFiles = useCallback(async (files: FileList | null) => {
@@ -611,7 +737,7 @@ export function AgentShell() {
         </div>
       </aside>
 
-      <main className="agent-main">
+      <main className={`agent-main ${messages.length > 0 ? 'is-split' : ''}`}>
         <header className="agent-topbar">
           <div className="agent-title">
             <span className="agent-path">~/uncanny-eye</span>
@@ -631,11 +757,11 @@ export function AgentShell() {
             <div className="agent-empty">
               <span className="agent-kicker">UNCANNY EYE / TERMINAL AGENT</span>
               <h1>Терминальный агент с живым глазом</h1>
-              <p>ASCII-глаз следит за курсором и реагирует на каждое действие. Отправь первое сообщение — он плавно переместится в правый верхний угол.</p>
+              <p>ASCII-глаз следит за курсором и реагирует на каждое действие. Отправь первое сообщение — диалог останется слева, а глаз займёт правую сторону и будет читать ответы.</p>
             </div>
           ) : (
             messages.map((m) => (
-              <article key={m.id} className={`agent-msg is-${m.role}`}>
+              <article key={m.id} data-msg-id={m.id} className={`agent-msg is-${m.role}`}>
                 <div className="agent-avatar">{m.role === 'user' ? 'you' : 'eye'}</div>
                 <div className="agent-bubble">
                   {m.text.split('\n').map((line, i) => (
@@ -656,6 +782,7 @@ export function AgentShell() {
         </section>
 
         <div
+          ref={eyeRef}
           className={`agent-eye-cloud ${docked ? 'is-docked' : ''}`}
           data-docked={docked ? '1' : '0'}
           style={{ '--eye-zoom': String(Math.min(2, Math.max(0.6, config?.zoom ?? 1))) } as CSSProperties}
@@ -710,6 +837,20 @@ export function AgentShell() {
           )}
         </div>
 
+        {toast && (
+          <div className="agent-eye-toast" role="status" aria-live="polite">
+            <span className="agent-eye-toast-mark" aria-hidden="true">eye</span>
+            <span className="agent-eye-toast-text">{toast.text}</span>
+            <button
+              type="button"
+              aria-label="Скрыть уведомление"
+              onClick={() => setToast(null)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
+
         <footer className="agent-composer-wrap">
           {messages.length === 0 && (
             <div className="agent-suggestions" aria-label="Быстрые запросы">
@@ -759,7 +900,11 @@ export function AgentShell() {
             <textarea
               ref={promptRef}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => {
+                setPrompt(e.target.value);
+                lookAtElement(promptRef.current, 900);
+              }}
+              onFocus={() => lookAtElement(promptRef.current, 650)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();

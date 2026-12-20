@@ -32,6 +32,7 @@ export function AgentOverlay() {
   const ctrlRef = useRef<EyeController | null>(null);
   const cfgRef = useRef<EyeConfig | null>(null);
   const lastFpsAtRef = useRef(0);
+  const agentHoldRef = useRef(0);
   const voice = useVoiceInput({ onStatus: (s) => setStatus(s) });
 
   const openStudio = () => {
@@ -56,6 +57,7 @@ export function AgentOverlay() {
           const p = ev?.payload;
           if (typeof p?.nx === 'number' && typeof p?.ny === 'number') {
             window.dispatchEvent(new Event('uncanny-eye-activity'));
+            if (performance.now() < agentHoldRef.current) return;
             ctrl.setTarget(p.nx, p.ny, { duration: 0.18 });
           }
         })
@@ -187,6 +189,7 @@ export function AgentOverlay() {
             case 'gaze_changed':
               if (ev.gaze) {
                 const speed = Math.max(0.2, Number(ev.gaze.speed ?? 1));
+                agentHoldRef.current = performance.now() + Math.max(1200, (1.4 / speed) * 1000 + 500);
                 if (ev.gaze.space === 'normalized') ctrl.setTarget(Number(ev.gaze.x ?? 0), Number(ev.gaze.y ?? 0), { duration: 1.4 / speed });
                 else ctrl.lookAt(Number(ev.gaze.x ?? 0) * 0.68, Number(ev.gaze.y ?? 0) * 0.44, { duration: 1.4 / speed });
               }
@@ -308,6 +311,28 @@ export function AgentOverlay() {
           height: '100%',
         }}
       >
+        {/* Dark radial cloud: keeps the translucent eye readable on light windows. */}
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: '5%',
+            borderRadius: '50%',
+            background:
+              'radial-gradient(ellipse at 50% 50%, rgba(3,4,3,0.94) 0%, rgba(3,4,3,0.84) 42%, rgba(3,4,3,0.56) 62%, rgba(3,4,3,0.22) 76%, rgba(3,4,3,0) 88%)',
+            boxShadow: '0 0 0 1px rgba(0,0,0,0.28)',
+            pointerEvents: 'none',
+          }}
+        />
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: '100%',
+            filter:
+              'drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000) drop-shadow(0 0 5px rgba(0,0,0,0.92))',
+          }}
+        >
         <EyeCanvas
           controller={controller}
           onTelemetry={(t) => {
@@ -323,6 +348,7 @@ export function AgentOverlay() {
           className="h-full w-full"
           ariaStatus={`UNCANNY EYE overlay: ${status}`}
         />
+        </div>
       </div>
       <div
         style={{
