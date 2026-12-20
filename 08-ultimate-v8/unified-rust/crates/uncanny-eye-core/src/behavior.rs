@@ -107,9 +107,8 @@ impl BehaviorEngine {
         if moved > 0.012 {
             self.cursor_moved_at = time;
         }
-        if moved > 0.58 && mode == BehaviorModeId::Follow && rng.next_f32() < 0.42 {
-            self.pending_blink_at = time + rng.range(0.08, 0.22);
-        }
+        // Cursor motion no longer schedules reflex blinks: fast mouse sweeps
+        // previously re-armed a blink almost every frame and looked nervous.
     }
 
     pub fn notice_typing(&mut self, time: f32, char_count: usize, rng: &mut Rng) {

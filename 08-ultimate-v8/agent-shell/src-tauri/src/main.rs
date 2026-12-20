@@ -25,6 +25,9 @@ impl ShellState {
 fn set_overlay_visible(app: &AppHandle, visible: bool) {
     if let Some(win) = app.get_webview_window("overlay") {
         if visible {
+            // Keep the floating cloud strictly square even after the app was
+            // minimized/restored with a different work area.
+            let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(380.0, 380.0)));
             let _ = win.show();
             app.state::<ShellState>().overlay_visible.store(true, Ordering::SeqCst);
         } else {

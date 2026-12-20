@@ -582,10 +582,9 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  width: calc(var(--eye-base) * var(--eye-zoom, 1));
-  height: calc(var(--eye-base) * var(--eye-zoom, 1));
-  max-width: calc(100vh - 120px);
-  max-height: calc(100vh - 120px);
+  width: min(calc(var(--eye-base) * var(--eye-zoom, 1)), calc(100vh - 120px), 100%);
+  height: auto;
+  aspect-ratio: 1 / 1;
   transform: translate(-50%, -50%);
   transition:
     left var(--dur-slow) var(--ease),
@@ -604,8 +603,9 @@
   left: auto;
   right: 20px;
   top: 62px;
-  max-width: none;
-  max-height: none;
+  width: calc(var(--eye-base) * var(--eye-zoom, 1));
+  height: auto;
+  aspect-ratio: 1 / 1;
   transform: none;
 }
 
@@ -1368,10 +1368,9 @@
   left: auto;
   right: clamp(16px, 3vw, 56px);
   top: 50%;
-  width: calc(var(--eye-base) * var(--eye-zoom, 1));
-  height: calc(var(--eye-base) * var(--eye-zoom, 1));
-  max-width: 46%;
-  max-height: calc(100vh - 140px);
+  width: min(calc(var(--eye-base) * var(--eye-zoom, 1)), 46%, calc(100vh - 140px));
+  height: auto;
+  aspect-ratio: 1 / 1;
   transform: translateY(-50%);
   transition:
     width var(--dur-slow) var(--ease),
@@ -1470,7 +1469,9 @@
   .agent-main.is-split .agent-eye-cloud.is-docked {
     --eye-base: clamp(280px, 38vw, 400px);
     right: 10px;
-    max-width: 42%;
+    width: min(calc(var(--eye-base) * var(--eye-zoom, 1)), 42%, calc(100vh - 140px));
+    height: auto;
+    aspect-ratio: 1 / 1;
   }
   .agent-eye-toast {
     right: 14px;
@@ -1494,8 +1495,9 @@
     left: 50%;
     right: auto;
     top: calc(100% - 250px);
-    max-width: none;
-    max-height: none;
+    width: min(calc(var(--eye-base) * var(--eye-zoom, 1)), 72vw);
+    height: auto;
+    aspect-ratio: 1 / 1;
     transform: translate(-50%, -50%);
   }
   .agent-eye-toast {
