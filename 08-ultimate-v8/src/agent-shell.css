@@ -818,4 +818,17 @@
   to { opacity: 1; transform: none; }
 }
 
+/* Inline markdown inside agent answers: bold emphasis and code chips. */
+.agent-bubble strong { color: #f3f7ff; font-weight: 700; }
+.agent-bubble .agent-inline-code {
+  font-family: var(--font-mono);
+  font-size: .88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(140, 175, 255, .18);
+  background: rgba(120, 165, 255, .10);
+  color: #d7e6ff;
+}
+.agent-bubble .agent-list-line { padding-left: 1.15em; text-indent: -1.15em; }
+
 @media(prefers-reduced-motion:reduce){.agent-shell *{animation:none!important;transition:none!important}}

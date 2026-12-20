@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EyeCanvas } from './components/EyeCanvas';
 import {
   ANATOMY_LIST,
@@ -207,6 +207,41 @@ type SettingsTab = (typeof SETTINGS_TABS)[number]['id'];
 
 function emotionLabel(id: EmotionId) {
   return EMOTION_LIST.find(e => e.id === id)?.label ?? id;
+}
+
+function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let index = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    if (match.index > last) out.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith('**')) {
+      out.push(<strong key={`${keyPrefix}-b${index++}`}>{token.slice(2, -2)}</strong>);
+    } else {
+      out.push(
+        <code key={`${keyPrefix}-c${index++}`} className="agent-inline-code">
+          {token.slice(1, -1)}
+        </code>,
+      );
+    }
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function renderMarkdown(text: string): ReactNode {
+  return text.split('\n').map((line, i) => {
+    const listLine = /^\s*(?:\d+[.)]|[-*•])\s+/.test(line);
+    return (
+      <p key={i} className={listLine ? 'agent-list-line' : undefined}>
+        {line ? inlineMarkdown(line, `l${i}`) : '\u00a0'}
+      </p>
+    );
+  });
 }
 
 export function AgentShell() {
@@ -816,9 +851,7 @@ export function AgentShell() {
               <article key={m.id} data-msg-id={m.id} className={`agent-msg is-${m.role}`}>
                 <div className="agent-avatar">{m.role === 'user' ? 'you' : 'eye'}</div>
                 <div className="agent-bubble">
-                  {m.text.split('\n').map((line, i) => (
-                    <p key={i}>{line || '\u00a0'}</p>
-                  ))}
+                  {renderMarkdown(m.text)}
                 </div>
               </article>
             ))
