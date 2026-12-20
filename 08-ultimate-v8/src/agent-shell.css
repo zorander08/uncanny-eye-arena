@@ -578,15 +578,20 @@
 
 /* ---------- Floating eye: centered above composer, then docks top-right ---------- */
 .agent-eye-cloud {
+  --eye-base: clamp(300px, 50vh, 430px);
   position: absolute;
   left: 50%;
-  top: calc(100% - 438px);
-  width: clamp(330px, 50vh, 430px);
-  height: clamp(330px, 50vh, 430px);
+  top: 50%;
+  width: calc(var(--eye-base) * var(--eye-zoom, 1));
+  height: calc(var(--eye-base) * var(--eye-zoom, 1));
+  max-width: calc(100vh - 120px);
+  max-height: calc(100vh - 120px);
   transform: translate(-50%, -50%);
   transition:
     left var(--dur-slow) var(--ease),
     top var(--dur-slow) var(--ease),
+    bottom var(--dur-slow) var(--ease),
+    right var(--dur-slow) var(--ease),
     width var(--dur-slow) var(--ease),
     height var(--dur-slow) var(--ease),
     transform var(--dur-slow) var(--ease);
@@ -595,11 +600,12 @@
 }
 
 .agent-eye-cloud.is-docked {
+  --eye-base: 148px;
   left: auto;
   right: 20px;
   top: 62px;
-  width: 148px;
-  height: 148px;
+  max-width: none;
+  max-height: none;
   transform: none;
 }
 
@@ -620,7 +626,7 @@
 .agent-eye-actions {
   position: absolute;
   left: 50%;
-  bottom: -2px;
+  bottom: 17%;
   transform: translateX(-50%);
   display: flex;
   gap: 6px;
@@ -686,10 +692,15 @@
   bottom: -24px;
 }
 
+.agent-eye-cloud.is-docked .agent-voice-note {
+  bottom: -48px;
+  max-width: 190px;
+}
+
 .agent-voice-note {
   position: absolute;
   left: 50%;
-  bottom: -48px;
+  bottom: 12%;
   transform: translateX(-50%);
   max-width: 280px;
   padding: 3px 8px;
@@ -1303,15 +1314,17 @@
     padding: 0 10px 10px;
   }
   .agent-eye-cloud {
-    width: clamp(250px, 56vw, 340px);
-    height: clamp(250px, 56vw, 340px);
-    top: calc(100% - 350px);
+    --eye-base: clamp(230px, 56vw, 340px);
+    top: 46%;
+    max-width: calc(100vh - 240px);
+    max-height: calc(100vh - 240px);
   }
   .agent-eye-cloud.is-docked {
-    width: 104px;
-    height: 104px;
+    --eye-base: 104px;
     top: 52px;
     right: 10px;
+    max-width: none;
+    max-height: none;
   }
   .agent-settings {
     top: 50px;

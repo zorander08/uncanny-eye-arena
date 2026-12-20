@@ -12,7 +12,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EyeCanvas } from './components/EyeCanvas';
 import {
   ANATOMY_LIST,
@@ -655,7 +655,11 @@ export function AgentShell() {
           )}
         </section>
 
-        <div className={`agent-eye-cloud ${docked ? 'is-docked' : ''}`} data-docked={docked ? '1' : '0'}>
+        <div
+          className={`agent-eye-cloud ${docked ? 'is-docked' : ''}`}
+          data-docked={docked ? '1' : '0'}
+          style={{ '--eye-zoom': String(Math.min(2, Math.max(0.6, config?.zoom ?? 1))) } as CSSProperties}
+        >
           <div className="agent-eye-disc">
             {controller ? (
               <EyeCanvas

@@ -25,7 +25,7 @@ interface EyeCanvasProps {
   className?: string;
   /** Render onto a transparent canvas (overlay + agent shell): no backdrop fill. */
   transparent?: boolean;
-  /** Keep the whole eye inside the viewport: zoom > 1 scales no further than fit. */
+  /** Fit mode: renderer stays at 1× inside the host box (which scales with zoom), so the whole eye is never cropped. */
   fit?: boolean;
 }
 
@@ -228,7 +228,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const cfg = controller.getEffectiveConfig();
-      const targetZoom = fitRef.current ? Math.min(0.92, cfg.zoom) : cfg.zoom;
+      const targetZoom = fitRef.current ? 1.0 : cfg.zoom;
       zoomSmoothRef.current += (targetZoom - zoomSmoothRef.current) * (1 - Math.exp(-dt / 0.14));
       controller.setNearFocus(Math.min(1, Math.max(0, (zoomSmoothRef.current - 1) * 1.4)));
 
@@ -496,8 +496,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const cur = controller.getConfig().zoom;
-      const maxZoom = fitRef.current ? 0.92 : 2.0;
-      const next = Math.min(maxZoom, Math.max(0.55, cur * (e.deltaY > 0 ? 0.94 : 1.06)));
+      const next = Math.min(2.0, Math.max(0.55, cur * (e.deltaY > 0 ? 0.94 : 1.06)));
       controller.setConfig({ zoom: next });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
