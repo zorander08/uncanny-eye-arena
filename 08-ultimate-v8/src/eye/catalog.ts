@@ -252,7 +252,7 @@ export const DEFAULT_CONFIG: EyeConfig = {
   pixelSmoothing: true,
   pixelGrid: false,
 
-  colorMode: 'amber',
+  colorMode: 'truecolor',
   cellFill: 'veil',
   backdrop: 'auto',
 

@@ -138,7 +138,7 @@ test('Controller: all pupil shapes survive validation, frame views invalidate on
       assert.equal(EMOTION_LIST.length,15);
       assert.equal(BUILTIN_PRESETS.length,16);
       assert.equal(ctrl.getConfig().renderMode,'ascii');
-      assert.equal(ctrl.getConfig().colorMode,'amber');
+      assert.equal(ctrl.getConfig().colorMode,'truecolor');
       for (const pupilShape of Object.keys(PUPIL_INDEX)) {
         ctrl.setAnatomyParams({pupilShape},'feminine');
         assert.equal(ctrl.getConfig().anatomyParams.feminine.pupilShape,pupilShape);

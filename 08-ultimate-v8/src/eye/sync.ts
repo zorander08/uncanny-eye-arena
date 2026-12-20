@@ -4,9 +4,9 @@ import { sanitizeConfig } from './storage';
 const CONFIG_CHANNEL = 'uncanny-eye:sync:v1';
 const CONFIG_KEY = 'uncanny-eye:config:v5';
 const VOICE_CHANNEL = 'uncanny-eye:voice:v1';
-const PHOSPHOR_MIGRATION_KEY = 'uncanny-eye:phosphor-v1';
+const PHOSPHOR_MIGRATION_KEY = 'uncanny-eye:phosphor-v2';
 
-/** One-time switch to the terminal-default look (ASCII + amber) for existing installs. */
+/** One-time switch to the terminal-default look (ASCII + truecolor) for existing installs. */
 export function applyPhosphorDefaults(ctrl: EyeController) {
   try {
     if (typeof localStorage === 'undefined') return;
@@ -15,7 +15,7 @@ export function applyPhosphorDefaults(ctrl: EyeController) {
   } catch {
     return;
   }
-  ctrl.setConfig({ renderMode: 'ascii', colorMode: 'amber', pixelMode: 'hd' });
+  ctrl.setConfig({ renderMode: 'ascii', colorMode: 'truecolor', pixelMode: 'hd' });
 }
 
 type SyncMessage = { type: 'config'; from: string; config: unknown };

@@ -104,7 +104,7 @@ export function App() {
         }
         if (!saved) {
           ctrl.applyPreset('masc-steel');
-          ctrl.setConfig({ renderMode: 'ascii', colorMode: 'amber', pixelMode: 'hd', emotion: 'neutral' });
+          ctrl.setConfig({ renderMode: 'ascii', colorMode: 'truecolor', pixelMode: 'hd', emotion: 'neutral' });
         }
         applyPhosphorDefaults(ctrl);
         if (prefersReduced) {

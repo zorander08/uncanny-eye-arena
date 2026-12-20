@@ -16,6 +16,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EyeCanvas } from './components/EyeCanvas';
 import {
   ANATOMY_LIST,
+  BACKDROP_LIST,
+  BEHAVIOR_MODES,
+  BUILTIN_PRESETS,
+  CELL_FILLS,
+  COLOR_MODE_LIST,
+  EMOTION_LIST,
   EyeController,
   IRIS_LIST,
   loadSavedConfig,
@@ -23,9 +29,14 @@ import {
   RENDER_MODE_LIST,
   SKIN_LIST,
   type AnatomyId,
+  type BackdropId,
+  type BehaviorModeId,
+  type CellFillMode,
+  type ColorModeId,
   type EmotionId,
   type EyeConfig,
   type EyeTelemetry,
+  type PupilShapeMode,
   type RenderModeId,
 } from './eye';
 import { createSyncBridge, applyPhosphorDefaults, subscribeVoice } from './eye/sync';
@@ -118,6 +129,25 @@ function localAgentReply(prompt: string, ctrl: EyeController): string {
   return `Принял запрос: «${prompt.slice(0, 160)}». Перевожу глаз в режим внимания. Полноценный OpenCode-агент подключится через Tauri-мост run_agent_prompt, когда запущено desktop-приложение.`;
 }
 
+const PUPIL_SHAPES: { id: PupilShapeMode; label: string }[] = [
+  { id: 'auto', label: 'Авто' },
+  { id: 'round', label: 'Круглый' },
+  { id: 'ovoid', label: 'Овальный' },
+  { id: 'slit', label: 'Щель' },
+  { id: 'w-bar', label: 'W-Bar' },
+  { id: 'diamond', label: 'Ромб' },
+  { id: 'heart', label: 'Сердце' },
+  { id: 'expressive', label: 'Выразительный' },
+];
+
+const SETTINGS_TABS = [
+  { id: 'look', label: 'Вид' },
+  { id: 'fx', label: 'Эффекты' },
+  { id: 'motion', label: 'Движение' },
+] as const;
+
+type SettingsTab = (typeof SETTINGS_TABS)[number]['id'];
+
 const EMOTION_LABEL: Partial<Record<EmotionId, string>> = {
   neutral: 'Спокойствие',
   focus: 'Фокус',
@@ -141,6 +171,7 @@ export function AgentShell() {
   const [initError, setInitError] = useState<string | null>(null);
   const [docked, setDocked] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('look');
   const [sessions, setSessions] = useState<AgentSession[]>(INITIAL_SESSIONS);
   const [activeSession, setActiveSession] = useState('current');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -180,7 +211,7 @@ export function AgentShell() {
           ctrl.applyPreset('masc-steel');
           ctrl.setConfig({
             renderMode: 'ascii',
-            colorMode: 'amber',
+            colorMode: 'truecolor',
             pixelMode: 'hd',
             emotion: 'neutral',
             intensity: 0.78,
@@ -306,6 +337,56 @@ export function AgentShell() {
     },
     [],
   );
+
+  const renderRanges = (rows: [keyof EyeConfig, string, number, number, number][]) =>
+    rows.map(([key, label, min, max, step]) => {
+      const raw = config ? Number(config[key] ?? 0) : 0;
+      const shown = min === 0 && max <= 1.01 ? `${Math.round(raw * 100)}%` : `${Math.round(raw * 100) / 100}`;
+      return (
+        <label key={String(key)} className="agent-range">
+          <span>
+            {label} <b>{shown}</b>
+          </span>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            step={step}
+            value={raw}
+            onChange={(e) =>
+              applyConfig({ [key]: Number(e.target.value) } as unknown as Partial<EyeConfig>)
+            }
+          />
+        </label>
+      );
+    });
+
+  const resetEyeLook = () =>
+    applyConfig({
+      renderMode: 'ascii',
+      colorMode: 'truecolor',
+      cellFill: 'veil',
+      backdrop: 'auto',
+      brightness: 1,
+      contrast: 1,
+      saturation: 1,
+      reflections: 1.05,
+      detail: 1,
+      light: 0.6,
+      pupilScale: 1,
+      zoom: 1,
+      density: 1.08,
+      showFilaments: true,
+      showSpores: true,
+      microTremor: true,
+      microRestless: true,
+      speed: 1,
+      blinkRate: 1,
+      organicity: 0.74,
+      smoothness: 1,
+      behavior: 'follow',
+      autoReturn: false,
+    });
 
   if (initError) {
     return (
@@ -541,117 +622,332 @@ export function AgentShell() {
           <aside className="agent-settings" aria-label="Настройки глаза">
             <div className="agent-settings-head">
               <div>
-                <strong>Настройки глаза</strong>
-                <small>внешность и рендер</small>
+                <strong>SETTINGS / EYE</strong>
+                <small>{config.anatomy} · {config.renderMode} · {config.colorMode}</small>
               </div>
-              <button type="button" className="agent-icon-btn" onClick={() => setSettingsOpen(false)} aria-label="Закрыть настройки">
+              <button
+                type="button"
+                className="agent-icon-btn"
+                onClick={() => setSettingsOpen(false)}
+                aria-label="Закрыть настройки"
+              >
                 <X size={16} />
               </button>
             </div>
+
+            <div className="agent-settings-tabs" role="tablist" aria-label="Разделы настроек">
+              {SETTINGS_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === tab.id}
+                  className={`agent-settings-tab ${settingsTab === tab.id ? 'is-active' : ''}`}
+                  onClick={() => setSettingsTab(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             <div className="agent-settings-body">
-              <label>
-                Анатомия
-                <select
-                  value={config.anatomy}
-                  onChange={(e) => controller?.setAnatomy(e.target.value as AnatomyId)}
-                >
-                  {ANATOMY_LIST.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Режим рендера
-                <select
-                  value={config.renderMode}
-                  onChange={(e) => controller?.setRenderMode(e.target.value as RenderModeId)}
-                >
-                  {RENDER_MODE_LIST.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Радужка
-                <select value={config.iris} onChange={(e) => controller?.setIris(e.target.value)}>
-                  {IRIS_LIST.map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Кожа
-                <select value={config.skin} onChange={(e) => controller?.setSkin(e.target.value)}>
-                  {SKIN_LIST.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Организм
-                <select value={config.organism} onChange={(e) => controller?.setOrganism(e.target.value)}>
-                  {ORGANISM_LIST.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="agent-range">
-                <span>
-                  Свет <b>{Math.round(config.light * 100)}%</b>
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={config.light}
-                  onChange={(e) => applyConfig({ light: Number(e.target.value) })}
-                />
-              </label>
-              <label className="agent-check">
-                <input
-                  type="checkbox"
-                  checked={!!config.motion.adaptive}
-                  onChange={(e) =>
-                    applyConfig({ motion: { ...config.motion, adaptive: e.target.checked ? 1 : 0 } })
-                  }
-                />
-                Адаптивный 180 Hz
-              </label>
-              <label className="agent-check">
-                <input
-                  type="checkbox"
-                  checked={config.microTremor}
-                  onChange={(e) => applyConfig({ microTremor: e.target.checked })}
-                />
-                Микро-тремор
-              </label>
-              <label className="agent-check">
-                <input
-                  type="checkbox"
-                  checked={config.microRestless}
-                  onChange={(e) => applyConfig({ microRestless: e.target.checked })}
-                />
-                Микро-непоседливость
-              </label>
-              <div className="agent-meta">
-                {findIrisLabel(config.iris)} · {findSkinLabel(config.skin)} · {findOrganismLabel(config.organism)}
-                <br />
-                Эмоция: {emotionLabel(config.emotion)} · {Math.round(config.intensity * 100)}%
-              </div>
+              {settingsTab === 'look' && (
+                <>
+                  <section className="agent-settings-section">
+                    <h2>Профиль</h2>
+                    <label>
+                      Анатомия
+                      <select
+                        value={config.anatomy}
+                        onChange={(e) => controller?.setAnatomy(e.target.value as AnatomyId)}
+                      >
+                        {ANATOMY_LIST.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Пресет
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) controller?.applyPreset(e.target.value);
+                        }}
+                      >
+                        <option value="">— применить пресет —</option>
+                        {BUILTIN_PRESETS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Эмоция
+                      <select
+                        value={config.emotion}
+                        onChange={(e) =>
+                          controller?.setEmotion(e.target.value as EmotionId, {
+                            intensity: config.intensity,
+                          })
+                        }
+                      >
+                        {EMOTION_LIST.map((em) => (
+                          <option key={em.id} value={em.id}>
+                            {em.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {renderRanges([['intensity', 'Интенсивность', 0, 1, 0.01]])}
+                  </section>
+
+                  <section className="agent-settings-section">
+                    <h2>Цвет и облик</h2>
+                    <label>
+                      Цветовая схема
+                      <select
+                        value={config.colorMode}
+                        onChange={(e) => controller?.setColorMode(e.target.value as ColorModeId)}
+                      >
+                        {COLOR_MODE_LIST.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Радужка
+                      <select value={config.iris} onChange={(e) => controller?.setIris(e.target.value)}>
+                        {IRIS_LIST.map((i) => (
+                          <option key={i.id} value={i.id}>
+                            {i.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Кожа
+                      <select value={config.skin} onChange={(e) => controller?.setSkin(e.target.value)}>
+                        {SKIN_LIST.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Организм
+                      <select
+                        value={config.organism}
+                        onChange={(e) => controller?.setOrganism(e.target.value)}
+                      >
+                        {ORGANISM_LIST.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Форма зрачка
+                      <select
+                        value={config.anatomyParams[config.anatomy]?.pupilShape ?? 'auto'}
+                        onChange={(e) =>
+                          controller?.setAnatomyParams(
+                            { pupilShape: e.target.value as PupilShapeMode },
+                            config.anatomy,
+                          )
+                        }
+                      >
+                        {PUPIL_SHAPES.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </section>
+
+                  <section className="agent-settings-section">
+                    <h2>Рендер</h2>
+                    <label>
+                      Режим рендера
+                      <select
+                        value={config.renderMode}
+                        onChange={(e) => controller?.setRenderMode(e.target.value as RenderModeId)}
+                      >
+                        {RENDER_MODE_LIST.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Заливка ячеек
+                      <select
+                        value={config.cellFill}
+                        onChange={(e) => controller?.setCellFill(e.target.value as CellFillMode)}
+                      >
+                        {CELL_FILLS.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Фон
+                      <select
+                        value={config.backdrop}
+                        onChange={(e) => controller?.setBackdrop(e.target.value as BackdropId)}
+                      >
+                        {BACKDROP_LIST.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </section>
+                </>
+              )}
+
+              {settingsTab === 'fx' && (
+                <>
+                  <section className="agent-settings-section">
+                    <h2>Цветокоррекция</h2>
+                    {renderRanges([
+                      ['light', 'Свет', 0, 1, 0.01],
+                      ['brightness', 'Яркость', 0.4, 1.8, 0.02],
+                      ['contrast', 'Контраст', 0.4, 1.8, 0.02],
+                      ['saturation', 'Насыщенность', 0, 2, 0.02],
+                    ])}
+                  </section>
+                  <section className="agent-settings-section">
+                    <h2>Фактура</h2>
+                    {renderRanges([
+                      ['reflections', 'Отражения', 0, 2, 0.02],
+                      ['detail', 'Детализация', 0.3, 2, 0.02],
+                      ['pupilScale', 'Размер зрачка', 0.5, 1.8, 0.02],
+                    ])}
+                  </section>
+                  <section className="agent-settings-section">
+                    <h2>Композиция</h2>
+                    {renderRanges([
+                      ['zoom', 'Масштаб', 0.6, 1.6, 0.02],
+                      ['density', 'Плотность ASCII', 0.6, 1.6, 0.02],
+                    ])}
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={config.showFilaments}
+                        onChange={(e) => applyConfig({ showFilaments: e.target.checked })}
+                      />
+                      Филаменты
+                    </label>
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={config.showSpores}
+                        onChange={(e) => applyConfig({ showSpores: e.target.checked })}
+                      />
+                      Споры
+                    </label>
+                  </section>
+                </>
+              )}
+
+              {settingsTab === 'motion' && (
+                <>
+                  <section className="agent-settings-section">
+                    <h2>Поведение</h2>
+                    <label>
+                      Режим взгляда
+                      <select
+                        value={config.behavior}
+                        onChange={(e) => controller?.setBehavior(e.target.value as BehaviorModeId)}
+                      >
+                        {BEHAVIOR_MODES.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {renderRanges([
+                      ['speed', 'Скорость', 0.2, 2, 0.02],
+                      ['blinkRate', 'Частота моргания', 0.2, 2.5, 0.02],
+                      ['organicity', 'Органичность', 0, 1.2, 0.02],
+                      ['smoothness', 'Плавность', 0.2, 2, 0.02],
+                    ])}
+                  </section>
+                  <section className="agent-settings-section">
+                    <h2>Динамика</h2>
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={!!config.motion.adaptive}
+                        onChange={(e) =>
+                          applyConfig({
+                            motion: { ...config.motion, adaptive: e.target.checked ? 1 : 0 },
+                          })
+                        }
+                      />
+                      Адаптив 180 Hz
+                    </label>
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={config.microTremor}
+                        onChange={(e) => applyConfig({ microTremor: e.target.checked })}
+                      />
+                      Микро-тремор
+                    </label>
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={config.microRestless}
+                        onChange={(e) => applyConfig({ microRestless: e.target.checked })}
+                      />
+                      Микро-непоседливость
+                    </label>
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={config.autoReturn}
+                        onChange={(e) => applyConfig({ autoReturn: e.target.checked })}
+                      />
+                      Автовозврат к нейтрали
+                    </label>
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={config.autonomous}
+                        onChange={(e) => applyConfig({ autonomous: e.target.checked })}
+                      />
+                      Автономное поведение
+                    </label>
+                  </section>
+                </>
+              )}
+            </div>
+
+            <div className="agent-settings-foot">
+              <button type="button" className="agent-reset" onClick={resetEyeLook}>
+                СБРОС ВИДА
+              </button>
+              <span>
+                {findOrganismLabel(config.organism)} · {findSkinLabel(config.skin)} · {findIrisLabel(config.iris)} · {emotionLabel(config.emotion)}
+              </span>
             </div>
           </aside>
         )}
+
       </main>
     </div>
   );

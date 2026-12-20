@@ -201,7 +201,13 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       const adaptiveFactor = auto180Ref.current ? qualityScale : quality;
       controller.setQualityScale(isPixel && cfg.pixelMode === 'hd' ? adaptiveFactor : 1);
 
-      const base = isPixel ? Math.min(6.0, Math.max(2.6, w / 210)) : Math.min(7.4, Math.max(3.6, w / 184));
+      const base = isPixel
+        ? Math.min(6.0, Math.max(2.6, w / 210))
+        : w < 200
+          ? Math.min(7.4, Math.max(3.6, w / 184))
+          : w < 560
+            ? Math.min(9.6, Math.max(5.0, w / 54))
+            : Math.min(7.4, Math.max(3.6, w / 184));
       const cellW = Math.max(
         isPixel ? 2.2 : 3.4,
         base /

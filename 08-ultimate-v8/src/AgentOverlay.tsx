@@ -114,7 +114,7 @@ export function AgentOverlay() {
           ctrl.applyPreset('masc-steel');
           ctrl.setConfig({
             renderMode: 'ascii',
-            colorMode: 'amber',
+            colorMode: 'truecolor',
             pixelMode: 'hd',
             emotion: 'neutral',
             intensity: 0.65,
