@@ -10,6 +10,8 @@ import {
   Settings,
   Sparkles,
   X,
+  Check,
+  Copy,
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EyeCanvas } from './components/EyeCanvas';
@@ -207,6 +209,31 @@ type SettingsTab = (typeof SETTINGS_TABS)[number]['id'];
 
 function emotionLabel(id: EmotionId) {
   return EMOTION_LIST.find(e => e.id === id)?.label ?? id;
+}
+
+function CopyAnswerButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      className={`agent-copy-btn ${copied ? 'is-copied' : ''}`}
+      aria-label={copied ? 'Ответ скопирован' : 'Скопировать ответ'}
+      title={copied ? 'Скопировано' : 'Скопировать ответ'}
+      onClick={() => {
+        const clipboard = navigator.clipboard;
+        if (!clipboard?.writeText) return;
+        void clipboard.writeText(text).then(() => setCopied(true)).catch(() => {});
+      }}
+    >
+      {copied ? <Check size={13} /> : <Copy size={13} />}
+      <span>{copied ? 'Скопировано' : 'Копировать'}</span>
+    </button>
+  );
 }
 
 function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
@@ -853,6 +880,7 @@ export function AgentShell() {
                 <div className="agent-bubble">
                   {renderMarkdown(m.text)}
                 </div>
+                {m.role === 'assistant' && <CopyAnswerButton text={m.text} />}
               </article>
             ))
           )}

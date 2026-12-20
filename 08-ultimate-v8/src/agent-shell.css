@@ -831,4 +831,41 @@
 }
 .agent-bubble .agent-list-line { padding-left: 1.15em; text-indent: -1.15em; }
 
+.agent-copy-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(140, 175, 255, 0.16);
+  background: rgba(26, 33, 44, 0.82);
+  color: #9fb2cc;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition: opacity .18s ease, background .18s ease, color .18s ease, border-color .18s ease;
+}
+.agent-msg.is-assistant { position: relative; }
+.agent-msg.is-assistant:hover .agent-copy-btn,
+.agent-msg.is-assistant:focus-within .agent-copy-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.agent-copy-btn:hover {
+  color: #e8f1ff;
+  border-color: rgba(140, 175, 255, 0.4);
+  background: rgba(44, 61, 88, 0.95);
+}
+.agent-copy-btn.is-copied {
+  color: #9ee6ba;
+  border-color: rgba(120, 220, 160, 0.45);
+}
+@media (hover: none) {
+  .agent-copy-btn { opacity: .7; pointer-events: auto; }
+}
 @media(prefers-reduced-motion:reduce){.agent-shell *{animation:none!important;transition:none!important}}
