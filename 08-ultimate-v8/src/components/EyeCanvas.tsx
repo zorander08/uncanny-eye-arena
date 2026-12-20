@@ -211,7 +211,8 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       // Keep small glyphs supersampled; a large desktop canvas already has
       // enough native pixels. Avoid allocating two 1600² buffers on 1x screens.
       const direct = fit && !overlay && controller.getConfig().renderMode !== 'pixel' && w >= 560;
-      const dpr = Math.min(3, Math.max(direct ? 1 : 2, window.devicePixelRatio || 1));
+      const zoomBoost = fitRef.current ? Math.max(1, Math.min(1.6, controller.getConfig().zoom)) : 1;
+      const dpr = Math.min(3, Math.max(2, (window.devicePixelRatio || 1) * zoomBoost));
       if (
         paused &&
         canvas.width === Math.round(w * dpr) &&

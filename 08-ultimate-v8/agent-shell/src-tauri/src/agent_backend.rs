@@ -22,7 +22,7 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
 
     let external = match provider {
         "builtin" => None,
-        other => match call_external(other, clean, history) {
+        other => match call_external(other, clean, history, model) {
             Ok(text) if !text.trim().is_empty() => Some((text.trim().to_string(), other)),
             Ok(_) => {
                 note = Some("модель вернула пустой ответ".to_string());
@@ -97,7 +97,7 @@ fn provider_of(model: Option<&str>) -> &'static str {
     } else if m.starts_with("ollama") {
         "ollama"
     } else if m == "local-router" || m == "localrouter" || m == "openrouter" || m == "localhost"
-        || m.starts_with("local-router")
+        || m.starts_with("local-")
         || m.starts_with("openrouter/")
     {
         "localrouter"
@@ -465,12 +465,17 @@ fn parse_eye_directive(text: &str) -> Option<(String, Option<&'static str>, Opti
     Some((clean, em, inten, action))
 }
 
-fn call_external(provider: &str, prompt: &str, history: &[Value]) -> Result<String, String> {
+fn call_external(
+    provider: &str,
+    prompt: &str,
+    history: &[Value],
+    model_id: Option<&str>,
+) -> Result<String, String> {
     match provider {
         "gemini" => call_gemini(prompt),
         "openai" => call_openai(prompt),
         "ollama" => call_ollama(prompt),
-        "localrouter" => call_localrouter(prompt, history),
+        "localrouter" => call_localrouter(prompt, history, model_id),
         _ => Err("провайдер не поддерживается".to_string()),
     }
 }
@@ -490,7 +495,11 @@ fn context(history: &[Value], prompt: &str) -> Vec<Value> {
     messages
 }
 
-fn call_localrouter(prompt: &str, history: &[Value]) -> Result<String, String> {
+fn call_localrouter(
+    prompt: &str,
+    history: &[Value],
+    model_id: Option<&str>,
+) -> Result<String, String> {
     let base = env_first(&["UNCANNY_LOCAL_URL"])
         .unwrap_or_else(|| "http://localhost:20128/v1".to_string());
     let key = env_first(&[
@@ -498,8 +507,21 @@ fn call_localrouter(prompt: &str, history: &[Value]) -> Result<String, String> {
         "LOCAL_OPENROUTER_API_KEY",
     ])
     .ok_or_else(|| "не задан UNCANNY_LOCAL_API_KEY".to_string())?;
-    let model = env_first(&["UNCANNY_LOCAL_MODEL"]).unwrap_or_else(|| "auto/best-fast".to_string());
-    router_request(&base, &key, &model, prompt, history)
+    let preferred = match model_id.unwrap_or("").trim().to_lowercase().as_str() {
+        "local-free" => "auto/best-free".to_string(),
+        "local-coding-free" => "auto/coding:free".to_string(),
+        _ => env_first(&["UNCANNY_LOCAL_MODEL"]).unwrap_or_else(|| "auto/best-fast".to_string()),
+    };
+    match router_request(&base, &key, &preferred, prompt, history) {
+        // Free routes can be temporarily rate-limited: fall back once to the
+        // best available free model instead of failing the whole turn.
+        Err(err) if err.contains("429") && preferred != "auto/best-free" => {
+            router_request(&base, &key, "auto/best-free", prompt, history).map_err(|e| {
+                if e.is_empty() { err } else { e }
+            })
+        }
+        other => other,
+    }
 }
 
 fn router_request(base: &str, key: &str, model: &str, prompt: &str, history: &[Value]) -> Result<String, String> {
@@ -692,6 +714,8 @@ mod tests {
         assert_eq!(provider_of(Some("ollama:qwen")), "ollama");
         assert_eq!(provider_of(Some("local-router")), "localrouter");
         assert_eq!(provider_of(Some("openrouter")), "localrouter");
+        assert_eq!(provider_of(Some("local-free")), "localrouter");
+        assert_eq!(provider_of(Some("local-coding-free")), "localrouter");
     }
 
     #[test]

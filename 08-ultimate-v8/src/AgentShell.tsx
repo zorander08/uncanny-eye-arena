@@ -57,6 +57,8 @@ const AGENT_MODELS: AgentModel[] = [
   { id: 'gemini', label: 'Google AI Studio', hint: 'Gemini · ключ GEMINI_API_KEY' },
   { id: 'openai', label: 'ChatGPT', hint: 'OpenAI · ключ OPENAI_API_KEY' },
   { id: 'local-router', label: 'OmniRoute', hint: 'localhost:20128 · auto/best-fast' },
+  { id: 'local-free', label: 'OmniRoute Free', hint: 'auto/best-free · бесплатные модели' },
+  { id: 'local-coding-free', label: 'OmniRoute Coding Free', hint: 'auto/coding:free · код' },
 ];
 
 type AgentWorkspace = {
