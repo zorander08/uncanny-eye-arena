@@ -24,9 +24,11 @@ export function AgentOverlay() {
   const [controller, setController] = useState<EyeController | null>(null);
   const [connected, setConnected] = useState(false);
   const [status, setStatus] = useState('ожидание агента');
+  const [fps, setFps] = useState<{ hz: number; ms: number }>({ hz: 0, ms: 0 });
   const [error, setError] = useState<string | null>(null);
   const ctrlRef = useRef<EyeController | null>(null);
   const cfgRef = useRef<EyeConfig | null>(null);
+  const lastFpsAtRef = useRef(0);
 
   // Transparency: Studio CSS paints a dark canvas by default.
   useEffect(() => {
@@ -254,6 +256,12 @@ export function AgentOverlay() {
       >
         <EyeCanvas
           controller={controller}
+          onTelemetry={(t) => {
+            const now = performance.now();
+            if (now - lastFpsAtRef.current < 1000) return;
+            lastFpsAtRef.current = now;
+            setFps({ hz: Math.round(t.fps || 0), ms: Math.round((t.p95Ms || t.frameMs || 0) * 10) / 10 });
+          }}
           useAtlas
           auto180Hz
           className="h-full w-full"
@@ -285,6 +293,11 @@ export function AgentOverlay() {
       >
         <span style={{ width: 6, height: 6, borderRadius: '50%', background: connected ? '#34D399' : '#FBBF24' }} />
         <span>{status}</span>
+        {fps.hz > 0 && (
+          <span style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontVariantNumeric: 'tabular-nums', color: fps.hz >= 175 ? '#34D399' : fps.hz >= 115 ? '#9AA3B2' : '#FBBF24' }}>
+            {fps.hz} Hz{fps.ms > 0 ? ` · ${fps.ms} ms` : ''}
+          </span>
+        )}
       </div>
     </div>
   );

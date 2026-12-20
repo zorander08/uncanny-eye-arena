@@ -357,9 +357,17 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
         const times = [...intervals].sort((a, b) => a - b);
         const p95Ms = sorted[Math.ceil(sorted.length * 0.95) - 1];
         const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+        const avgInterval = mean(intervals);
         if (auto180Ref.current && sorted.length >= 24 && now - lastAdapt > 1000) {
-          pressure = p95Ms > 5.55 ? Math.min(0, pressure) - 1 : p95Ms < 3.65 ? Math.max(0, pressure) + 1 : 0;
-          if (pressure <= -2 || pressure >= 4) {
+          // Target is 180 FPS (5.56 ms). p95 compute alone misses compositor/WebView overhead:
+          // also watch the real rAF interval when the display is high-refresh (not 60 Hz-capped).
+          const intervalOver = avgInterval > 5.95 && avgInterval < 8.5;
+          pressure = p95Ms > 5.55 || intervalOver
+            ? Math.min(0, pressure) - 1
+            : p95Ms < 3.55 && avgInterval < 5.30
+              ? Math.max(0, pressure) + 1
+              : 0;
+          if (pressure <= -1 || pressure >= 4) {
             qualityScale = Math.max(0.55, Math.min(1, qualityScale + (pressure < 0 ? -0.05 : 0.025)));
             lastAdapt = now;
             pressure = 0;
