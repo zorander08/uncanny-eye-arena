@@ -4034,7 +4034,9 @@ impl EyeRenderer {
                 let ci = cell_row_off + c;
                 let co = ci * 3;
                 let cp = self.chars[ci];
-                let (br, bgc, bb) = if show_bg && self.has_bg[ci] != 0 {
+                let cell_has_bg = self.has_bg[ci] != 0;
+                let use_bg = if transparent { cell_has_bg } else { show_bg && cell_has_bg };
+                let (br, bgc, bb) = if use_bg {
                     (self.bg[co], self.bg[co + 1], self.bg[co + 2])
                 } else {
                     (void_bg[0], void_bg[1], void_bg[2])
@@ -4048,7 +4050,11 @@ impl EyeRenderer {
                 let Some(slot) = slot.filter(|_| cp != 32) else {
                     for gy in 0..gh {
                         let dst = (py_base + gy) * row_stride_bytes + px_base;
-                        let px_val = if transparent { [0, 0, 0, 0] } else { [br, bgc, bb, 255] };
+                        let px_val = if transparent && !cell_has_bg {
+                            [0, 0, 0, 0]
+                        } else {
+                            [br, bgc, bb, 255]
+                        };
                         for px in self.ascii_rgba[dst..dst + gw * 4].chunks_exact_mut(4) {
                             px.copy_from_slice(&px_val);
                         }
@@ -4060,13 +4066,35 @@ impl EyeRenderer {
                     let fag = self.fg[co + 1];
                     let fab = self.fg[co + 2];
                     let mask_base = slot * glyph_stride;
-                    for gy in 0..gh {
-                        let dst_row = (py_base + gy) * row_stride_bytes + px_base;
-                        let src_row = mask_base + gy * gw;
-                        let dst_slice = &mut self.ascii_rgba[dst_row..dst_row + gw * 4];
-                        let src_slice = &self.atlas.alpha[src_row..src_row + gw];
-                        for (px, &av) in dst_slice.chunks_exact_mut(4).zip(src_slice.iter()) {
-                            px.copy_from_slice(&[far, fag, fab, av]);
+                    if cell_has_bg {
+                        // Inside the eye body: keep the cell background opaque so the
+                        // pupil and sclera never turn into transparent holes on the
+                        // desktop overlay. Outside the body: glyph-only alpha.
+                        let fg_rb = far as u32 | ((fab as u32) << 16);
+                        let bg_rb = br as u32 | ((bb as u32) << 16);
+                        let fg_g = fag as u32;
+                        for gy in 0..gh {
+                            let dst_row = (py_base + gy) * row_stride_bytes + px_base;
+                            let src_row = mask_base + gy * gw;
+                            let dst_slice = &mut self.ascii_rgba[dst_row..dst_row + gw * 4];
+                            let src_slice = &self.atlas.alpha[src_row..src_row + gw];
+                            for (px, &av) in dst_slice.chunks_exact_mut(4).zip(src_slice.iter()) {
+                                let a = av as u32 + u32::from(av == 255);
+                                let rb = (fg_rb * a + bg_rb * (256 - a)) >> 8;
+                                let g = fg_g * a + bgc as u32 * (256 - a);
+                                let word = 0xff000000 | (rb & 0xff00ff) | (g & 0xff00);
+                                px.copy_from_slice(&word.to_le_bytes());
+                            }
+                        }
+                    } else {
+                        for gy in 0..gh {
+                            let dst_row = (py_base + gy) * row_stride_bytes + px_base;
+                            let src_row = mask_base + gy * gw;
+                            let dst_slice = &mut self.ascii_rgba[dst_row..dst_row + gw * 4];
+                            let src_slice = &self.atlas.alpha[src_row..src_row + gw];
+                            for (px, &av) in dst_slice.chunks_exact_mut(4).zip(src_slice.iter()) {
+                                px.copy_from_slice(&[far, fag, fab, av]);
+                            }
                         }
                     }
                     continue;
