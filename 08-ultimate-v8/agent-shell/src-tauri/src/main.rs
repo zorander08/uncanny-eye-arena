@@ -16,7 +16,19 @@ impl ShellState {
     fn new() -> Self {
         Self {
             click_through: AtomicBool::new(false),
-            overlay_visible: AtomicBool::new(true),
+            overlay_visible: AtomicBool::new(false),
+        }
+    }
+}
+
+fn set_overlay_visible(app: &AppHandle, visible: bool) {
+    if let Some(win) = app.get_webview_window("overlay") {
+        if visible {
+            let _ = win.show();
+            app.state::<ShellState>().overlay_visible.store(true, Ordering::SeqCst);
+        } else {
+            let _ = win.hide();
+            app.state::<ShellState>().overlay_visible.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -27,20 +39,14 @@ fn show_studio(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.set_focus();
     }
+    set_overlay_visible(app, false);
 }
 
 fn toggle_overlay(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("overlay") {
         match win.is_visible() {
-            Ok(true) => {
-                let _ = win.hide();
-                app.state::<ShellState>().overlay_visible.store(false, Ordering::SeqCst);
-            }
-            _ => {
-                let _ = win.show();
-                let _ = win.set_focus();
-                app.state::<ShellState>().overlay_visible.store(true, Ordering::SeqCst);
-            }
+            Ok(true) => set_overlay_visible(app, false),
+            _ => set_overlay_visible(app, true),
         }
     }
 }
@@ -291,14 +297,39 @@ fn main() {
                 .build(app)?;
 
             place_overlay_bottom_right(&handle);
+            // The dashboard opens on launch; the eye lives inside it, so keep
+            // the floating desktop overlay hidden until the dashboard is hidden.
+            set_overlay_visible(&handle, false);
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "overlay" || window.label() == "dashboard" {
-                    api.prevent_close();
-                    let _ = window.hide();
+            let app = window.app_handle();
+            match window.label() {
+                "dashboard" => match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        place_overlay_bottom_right(app);
+                        set_overlay_visible(app, true);
+                    }
+                    tauri::WindowEvent::Focused(true) => {
+                        set_overlay_visible(app, false);
+                    }
+                    tauri::WindowEvent::Focused(false) => {
+                        if window.is_minimized().unwrap_or(false) {
+                            place_overlay_bottom_right(app);
+                            set_overlay_visible(app, true);
+                        }
+                    }
+                    _ => {}
+                },
+                "overlay" => {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        set_overlay_visible(app, false);
+                    }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

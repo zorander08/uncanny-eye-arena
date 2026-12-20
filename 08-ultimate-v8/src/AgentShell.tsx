@@ -379,6 +379,8 @@ export function AgentShell() {
       <main className="agent-main">
         <header className="agent-topbar">
           <div className="agent-title">
+            <span className="agent-path">~/uncanny-eye</span>
+            <span className="agent-path-sep" aria-hidden="true">/</span>
             <span className="agent-session-title">{activeTitle}</span>
             <span className="agent-badge">
               <Sparkles size={12} /> uncanny-agent
@@ -399,7 +401,7 @@ export function AgentShell() {
           ) : (
             messages.map((m) => (
               <article key={m.id} className={`agent-msg is-${m.role}`}>
-                <div className="agent-avatar">{m.role === 'user' ? 'ТЫ' : 'UE'}</div>
+                <div className="agent-avatar">{m.role === 'user' ? 'you' : 'eye'}</div>
                 <div className="agent-bubble">
                   {m.text.split('\n').map((line, i) => (
                     <p key={i}>{line || '\u00a0'}</p>
@@ -486,6 +488,7 @@ export function AgentShell() {
               void submit();
             }}
           >
+            <span className="agent-prompt-mark" aria-hidden="true">›</span>
             <textarea
               ref={promptRef}
               value={prompt}
@@ -527,6 +530,11 @@ export function AgentShell() {
               </button>
             </div>
           </form>
+          <div className="agent-keyhints" aria-hidden="true">
+            <span><kbd>Enter</kbd> отправить</span>
+            <span><kbd>Shift+Enter</kbd> новая строка</span>
+            <span><kbd>Ctrl+N</kbd> сессия</span>
+          </div>
         </footer>
 
         {settingsOpen && config && (

@@ -38,3 +38,12 @@
   migrates existing localStorage once). Overlay buttons and status pill restyled to match.
 - Compact system prompt: `AGENT_SYSTEM_PROMPT.md` is bundled into the desktop shell
   via `include_str!` and prepended to every agent prompt.
+
+## Terminal TUI pass + integrated big eye
+
+- AgentShell is now fully monospace with path bar (`~/uncanny-eye`), prompt marker `›`,
+  transcript roles `you` / `eye`, and key-hint status line.
+- The eye starts large (up to 430px) centered above the composer, tracks the cursor,
+  then shrinks and docks top-right after the first message.
+- The floating desktop overlay is hidden while the dashboard is open/focused, and
+  returns in the bottom-right corner when the dashboard is hidden or minimized.
