@@ -98,7 +98,7 @@ impl BehaviorEngine {
         yaw: f32,
         pitch: f32,
         mode: BehaviorModeId,
-        rng: &mut Rng,
+        _rng: &mut Rng,
     ) {
         let moved = h2(yaw - self.cursor_yaw, pitch - self.cursor_pitch);
         self.cursor_yaw = clamp(yaw, -0.72, 0.72);
@@ -130,7 +130,7 @@ impl BehaviorEngine {
         duration: f32,
         label: &'static str,
         pin: bool,
-        rng: &mut Rng,
+        _rng: &mut Rng,
     ) {
         self.manual_yaw = clamp(yaw, -0.72, 0.72);
         self.manual_pitch = clamp(pitch, -0.46, 0.46);
@@ -138,11 +138,8 @@ impl BehaviorEngine {
         self.manual_until = if pin { f32::INFINITY } else { time + duration };
         self.activity = label;
         self.saccade_count += 1;
-        if h2(self.manual_yaw - cur_yaw, self.manual_pitch - cur_pitch) > 0.44
-            && rng.next_f32() < 0.52
-        {
-            self.pending_blink_at = time + rng.range(0.10, 0.28);
-        }
+        // Cursor-follow target updates must not arm reflex blinks; continuous
+        // cursor movement was re-triggering a blink on almost every stop.
     }
 
     pub(crate) fn directed(&self) -> bool { self.manual_pinned || self.cursor_seen }

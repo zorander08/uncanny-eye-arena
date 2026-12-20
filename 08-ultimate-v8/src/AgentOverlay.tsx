@@ -311,26 +311,13 @@ export function AgentOverlay() {
           height: '100%',
         }}
       >
-        {/* Dark radial cloud: keeps the translucent eye readable on light windows. */}
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            inset: '5%',
-            borderRadius: '50%',
-            background:
-              'radial-gradient(ellipse at 50% 50%, rgba(3,4,3,0.94) 0%, rgba(3,4,3,0.84) 42%, rgba(3,4,3,0.56) 62%, rgba(3,4,3,0.22) 76%, rgba(3,4,3,0) 88%)',
-            boxShadow: '0 0 0 1px rgba(0,0,0,0.28)',
-            pointerEvents: 'none',
-          }}
-        />
         <div
           style={{
             position: 'relative',
             width: '100%',
             height: '100%',
             filter:
-              'drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000) drop-shadow(0 0 5px rgba(0,0,0,0.92))',
+              'drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000) drop-shadow(0 0 2px #000) drop-shadow(0 0 5px rgba(0,0,0,0.9))',
           }}
         >
         <EyeCanvas

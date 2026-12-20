@@ -57,7 +57,7 @@ const AGENT_MODELS: AgentModel[] = [
   { id: 'ollama', label: 'Ollama', hint: 'локальная модель · 127.0.0.1:11434' },
   { id: 'gemini', label: 'Google AI Studio', hint: 'Gemini · ключ GEMINI_API_KEY' },
   { id: 'openai', label: 'ChatGPT', hint: 'OpenAI · ключ OPENAI_API_KEY' },
-  { id: 'local-router', label: 'Local OpenRouter', hint: '127.0.0.1:20128 · auto/best-fast' },
+  { id: 'local-router', label: 'OmniRoute · local', hint: '127.0.0.1:20128 · auto/best-fast' },
 ];
 
 type AgentWorkspace = {
@@ -98,11 +98,11 @@ function loadWorkspace(): AgentWorkspace {
 
 function loadModel(): string {
   try {
-    if (typeof localStorage === 'undefined') return 'builtin';
+    if (typeof localStorage === 'undefined') return 'local-router';
     const saved = localStorage.getItem(AGENT_MODEL_KEY);
-    return AGENT_MODELS.some((m) => m.id === saved) ? (saved as string) : 'builtin';
+    return AGENT_MODELS.some((m) => m.id === saved) ? (saved as string) : 'local-router';
   } catch {
-    return 'builtin';
+    return 'local-router';
   }
 }
 
