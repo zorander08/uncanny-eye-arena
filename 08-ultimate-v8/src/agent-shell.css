@@ -868,4 +868,25 @@
 @media (hover: none) {
   .agent-copy-btn { opacity: .7; pointer-events: auto; }
 }
+/* Chat edge fade + slim scrollbar for long agent answers. */
+.agent-chat {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(130, 150, 190, 0.28) transparent;
+}
+.agent-chat::-webkit-scrollbar { width: 6px; }
+.agent-chat::-webkit-scrollbar-thumb {
+  background: rgba(130, 150, 190, 0.26);
+  border-radius: 999px;
+}
+.agent-chat::-webkit-scrollbar-track { background: transparent; }
+.agent-chat:not(:has(.agent-empty)) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 12px), transparent 100%);
+}
+.agent-msg {
+  transition: opacity .25s ease, transform .25s ease;
+}
+.agent-msg:hover .agent-bubble { color: #f2f7ff; }
+.agent-msg:hover .agent-avatar { opacity: .95; }
+
 @media(prefers-reduced-motion:reduce){.agent-shell *{animation:none!important;transition:none!important}}
