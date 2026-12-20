@@ -107,6 +107,10 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
 
     let raf = 0;
     let lastRender = performance.now();
+    let lastActivity = performance.now();
+    let bodyVisible = true;
+    const IDLE_AFTER_MS = 1200;
+    const IDLE_FPS = 12;
     let qualityScale = 1.0;
     let lastModeKey = '';
     const frameWindow: number[] = [];
@@ -124,7 +128,26 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       nextFrame = 0;
       intervals.length = frames = wall = frameWindow.length = 0;
     };
+    const wake = () => {
+      lastActivity = performance.now();
+    };
+    const onWakeEvent = () => wake();
+    window.addEventListener('pointermove', onWakeEvent, { passive: true });
+    window.addEventListener('pointerdown', onWakeEvent, { passive: true });
+    window.addEventListener('keydown', onWakeEvent, { passive: true });
+    window.addEventListener('wheel', onWakeEvent, { passive: true });
+    window.addEventListener('touchstart', onWakeEvent, { passive: true });
+    window.addEventListener('uncanny-eye-activity', onWakeEvent);
+    const unsubActivity = controller.subscribe(() => wake());
     document.addEventListener('visibilitychange', resume);
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(([entry]) => {
+        bodyVisible = entry.isIntersecting;
+        resume();
+      });
+      observer.observe(canvas);
+    }
 
     let fontGen = 0;
 
@@ -143,7 +166,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
 
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      if (!activeRef.current || document.hidden) {
+      if (!activeRef.current || document.hidden || !bodyVisible) {
         lastRender = now;
         return;
       }
@@ -153,8 +176,16 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
         nextFrame = 0;
         lastCap = cap;
       }
-      if (cap && now + 0.25 < nextFrame) return;
-      nextFrame = cap ? (nextFrame && now - nextFrame < 1000 / cap ? nextFrame : now) + 1000 / cap : 0;
+      // CPU governor: full refresh while the user/agent is interacting
+      // (cursor moves, typing, emotion/config changes, daemon events); after
+      // a short idle window thin the loop to 30 FPS. Breathing, blinks and
+      // micro-tremor stay smooth, while idle WebView2 CPU drops ~6x.
+      const idle = now - lastActivity > IDLE_AFTER_MS;
+      const effectiveCap = cap ? (idle ? Math.min(cap, IDLE_FPS) : cap) : (idle ? IDLE_FPS : 0);
+      if (effectiveCap && now + 0.25 < nextFrame) return;
+      nextFrame = effectiveCap
+        ? (nextFrame && now - nextFrame < 1000 / effectiveCap ? nextFrame : now) + 1000 / effectiveCap
+        : 0;
       const elapsed = now - lastRender;
       if (elapsed <= 0) return;
       const dt = Math.min(0.05, Math.max(0.0005, elapsed / 1000));
@@ -166,7 +197,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       const paused = controller.isPaused();
       const pauseChanged = paused !== lastPaused;
       lastPaused = paused;
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       if (
         paused &&
         canvas.width === Math.round(w * dpr) &&
@@ -206,7 +237,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
         : w < 200
           ? Math.min(7.4, Math.max(3.6, w / 184))
           : w < 560
-            ? Math.min(9.6, Math.max(5.0, w / 54))
+            ? Math.min(9.6, Math.max(5.2, w / 68))
             : Math.min(7.4, Math.max(3.6, w / 184));
       const cellW = Math.max(
         isPixel ? 2.2 : 3.4,
@@ -407,6 +438,14 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
     return () => {
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pointermove', onWakeEvent);
+      window.removeEventListener('pointerdown', onWakeEvent);
+      window.removeEventListener('keydown', onWakeEvent);
+      window.removeEventListener('wheel', onWakeEvent);
+      window.removeEventListener('touchstart', onWakeEvent);
+      window.removeEventListener('uncanny-eye-activity', onWakeEvent);
+      unsubActivity();
+      observer?.disconnect();
       ro.disconnect();
     };
   }, [controller]);

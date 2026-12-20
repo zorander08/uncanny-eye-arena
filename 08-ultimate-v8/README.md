@@ -41,3 +41,14 @@ node scripts/studio-pair.mjs "$V7_HTML"
 ```
 
 `visual/` содержит реальные снимки, включая три листа по 45 статических кадров. В каждом столбце проверены 15 разных изображений и соответствие идентификаторов кнопкам. `animation-transitions.png` — три живые последовательности с фактическими временами; это не проверка каждой возможной пары переходов. `benchmarks/browser.json` — smoke-тест, экспорт и память. `benchmarks/results.json` — отдельный тест производительности ядра без вывода на экран. Сравнение Chromium см. в `REPORT.md`. Старые файлы `paired*`, `v6*`, `pre-cache*`, `control*` — исторические материалы исходной версии, не измерения V8.
+
+## Standalone Agent Shell (v9+)
+
+`agent-shell` is now a standalone Tauri app with a built-in Rust agent backend
+(`agent_backend.rs`): offline built-in responder plus optional Ollama, Google AI
+Studio (Gemini) and OpenAI providers via environment keys. No OpenCode CLI is
+required. The UI persists sessions/history/attachments/model choice, supports
+file attachments, model dropdown, microphone input and keyboard shortcuts.
+Fresh installs default to crisp ASCII (`renderMode: 'ascii'`, truecolor iris)
+with a large centered eye that tracks the cursor and docks top-right after the
+first message. See `AGENT_SHELL.md` and `AGENT_SYSTEM_PROMPT.md`.

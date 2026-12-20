@@ -1,49 +1,56 @@
-# Agent Shell v9 — что добавлено
+# Agent Shell — standalone Uncanny Eye agent
 
-## AgentShell (`?mode=agent`)
-Основное окно Tauri теперь открывает агентскую среду в духе OpenCode:
+## Что это
+`uncanny-eye-shell.exe` — самостоятельное Tauri 2 приложение: отдельный Rust-бэкенд
+агента внутри бинарника, без запуска OpenCode CLI. Работает офлайн во встроенном
+режиме и может подключать внешние модели по ключу из окружения.
 
-- тёмный сайдбар с сессиями, кнопкой «Новая сессия» и переходом в Studio;
-- чат с сообщениями пользователя/агента, индикатором «думаю» и быстрыми запросами;
-- композер с полем ввода, выбором `opencode · general`, кнопками вложения и микрофона;
-- плавающий «глаз в облаке» изначально расположен по центру над полем ввода и после первого запроса плавно перелетает в правый верхний угол (CSS transition 0.85s);
-- на облаке глаза есть кнопки **настроек** и **микрофона**;
-- панель настроек: анатомия, режим рендера, радужка, кожа, организм, свет, адаптивный 180 Hz, микро-тремор и микро-непоседливость;
-- глаз следит за курсором;
-- запрос отправляется в Rust-команду `run_agent_prompt`, которая запускает локальный OpenCode CLI (`opencode run --format default`); если CLI не найден, работает локальный fallback, который понимает эмоции («злость», «восторг», «любовь», «страх», «любопытство» и т.д.).
+## Интерфейс (`?mode=agent`)
+- Терминальная среда Phosphor Console: тёплый графит, IBM Plex Mono, янтарный акцент.
+- Сайдбар: реальные сессии (`localStorage`, `uncanny-eye:agent-workspace-v1`),
+  новая сессия (`Ctrl+N` / кнопка), переключение без потери истории.
+- Чат: история по сессиям сохраняется между запусками, роли `you` / `eye`,
+  индикатор работы, быстрые запросы.
+- Композер: вложения (до 6 файлов, текст до 256 КБ читается в контекст), выбор
+  модели (`Uncanny Local`, Ollama, Google AI Studio, ChatGPT), микрофон
+  (Web Speech API ru-RU, fallback getUserMedia), `Ctrl+K` — фокус, `Esc` — закрыть
+  меню/настройки.
+- Глаз: ASCII-рендер по умолчанию, крупный (до 430px) по центру над полем ввода,
+  следит за курсором; после первого сообщения уменьшается и уплывает в правый
+  верхний угол. Без рамки/кольца, радиальная маска. DPR до 2, ~68 колонок
+  на 430px. Адаптивные 180 Hz.
+- Настройки: 3 вкладки (`look` / `fx` / `motion`) — пресеты и профиль, цвета и
+  облик, рендер, эффекты, движение; сброс вида.
+- Когда открыт Studio/AgentShell, внешний прозрачный overlay скрывается; при
+  скрытии/сворачивании окна — возвращается в правый нижний угол.
 
-## AgentOverlay (`?overlay=1`)
-- Добавлены кнопки настроек (открывает агентскую среду/панель) и микрофона рядом с облаком глаза;
-- глобальное слежение за курсором: Rust-поток опрашивает Win32 `GetCursorPos` каждые 16 мс и шлёт в overlay событие `cursor-gaze` с нормализованными координатами;
-- синхронизация конфигурации (внешность, эмоции, рендер, свет) с AgentShell и Studio через `BroadcastChannel` + `localStorage` fallback;
-- микрофон использует Web Speech API (ru-RU), при недоступности — fallback на `getUserMedia`; распознанный текст транслируется в агентскую среду.
+## Rust-бэкенд (`agent-shell/src-tauri/src/agent_backend.rs`)
+`run_agent_prompt(prompt, session_id, model)` → `agent_backend::run`:
+- `builtin` (по умолчанию, офлайн, zero external deps): детерминированные ответы на
+  русском, управление эмоциями (`neutral`, `curiosity`, `focus`, `rage`, `love`,
+  `strongly-in-love`, `awe`, `fear`, `hunt`, `sleepy`…) и действиями
+  `open_settings` / `close_settings`;
+- `ollama`: `UNCANNY_OLLAMA_URL` (по умолчанию `http://127.0.0.1:11434/api/chat`),
+  `UNCANNY_OLLAMA_MODEL` (`qwen2.5:7b`);
+- `gemini`: `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `GOOGLE_AI_STUDIO_API_KEY`,
+  `UNCANNY_GEMINI_MODEL` (`gemini-2.5-flash`), Google AI Studio `generateContent`;
+- `openai`: `OPENAI_API_KEY`, `UNCANNY_OPENAI_URL` / `OPENAI_BASE_URL`,
+  `UNCANNY_OPENAI_MODEL` (`gpt-4.1-mini`).
+Внешний вызов идёт через системный `curl.exe` (без окна), системный промпт
+`AGENT_SYSTEM_PROMPT.md` вшит через `include_str!`. При недоступности внешней
+модели ответ даёт встроенный агент с пометкой. Ответ JSON: `output`, `engine`,
+`session_id`, `standalone: true`, `emotion`, `intensity`, `action`.
 
-## Rust (`agent-shell/src-tauri/src/main.rs`)
-- Win32 `GetCursorPos` polling → событие `cursor-gaze`;
-- команда `run_agent_prompt` (async, `spawn_blocking`) ищет OpenCode CLI (`UNCANNY_OPENCODE_BIN`, `%APPDATA%\\rune-opencode.stable\\cli\\*\\opencode-cli.exe`, PATH) и выполняет `opencode run --format default` без console-окна;
-- окно `dashboard` теперь открывает `index.html?mode=agent`.
+## Overlay (`?overlay=1`)
+- Прозрачный always-on-top оверлей глаза, синхронизация с Studio/AgentShell через
+  `BroadcastChannel` + `localStorage` (`src/eye/sync.ts`), SSE daemon на 47822.
+- Rust-поток опрашивает Win32 `GetCursorPos` каждые 16 мс и шлёт `cursor-gaze`.
+- Кнопки микрофона и настроек в стиле Phosphor Console, статус-пилюля mono.
 
 ## Проверка
-- `npm run typecheck` — ок;
-- `npm run build` — ок (`dist/index.html` ≈ 1.07 MB);
-- `node --test tests/eye.test.mjs` — 12/12;
-- `cargo check` / `cargo build --release` в `agent-shell/src-tauri` — ок; свежий `uncanny-eye-shell.exe` лежит в `agent-shell/bin/` и `artifacts/agent-shell/`.
-
-## Phosphor Console + terminal default (v9)
-
-- New design system: warm graphite surfaces, hairline rules, IBM Plex Mono chrome,
-  single amber accent, 2–4px radii, no gradients/glass/glow. Tokens live in
-  `src/tokens.css` and mirror `design-system/tokens.css`.
-- Default look for fresh and existing installs is ASCII + amber (`applyPhosphorDefaults`
-  migrates existing localStorage once). Overlay buttons and status pill restyled to match.
-- Compact system prompt: `AGENT_SYSTEM_PROMPT.md` is bundled into the desktop shell
-  via `include_str!` and prepended to every agent prompt.
-
-## Terminal TUI pass + integrated big eye
-
-- AgentShell is now fully monospace with path bar (`~/uncanny-eye`), prompt marker `›`,
-  transcript roles `you` / `eye`, and key-hint status line.
-- The eye starts large (up to 430px) centered above the composer, tracks the cursor,
-  then shrinks and docks top-right after the first message.
-- The floating desktop overlay is hidden while the dashboard is open/focused, and
-  returns in the bottom-right corner when the dashboard is hidden or minimized.
+- `npm run typecheck && npm run build` — ок (`dist/index.html` ~1.07 MB);
+- `node --test tests/eye.test.mjs` — 12/12 (включая дефолт ASCII + truecolor);
+- `cargo test --manifest-path agent-shell/src-tauri/Cargo.toml` — тесты бэкенда;
+- `cargo build --release --manifest-path agent-shell/src-tauri/Cargo.toml` — ок;
+  exe копируется в `agent-shell/bin/uncanny-eye-shell.exe` и
+  `C:\Users\zorander\Downloads\uncanny-eye\artifacts\agent-shell\`.

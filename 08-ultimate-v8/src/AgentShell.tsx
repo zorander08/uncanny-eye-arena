@@ -46,17 +46,68 @@ import './agent-shell.css';
 type ChatRole = 'user' | 'assistant' | 'system';
 type ChatMessage = { id: string; role: ChatRole; text: string };
 type AgentSession = { id: string; title: string; updated: number };
+type Attachment = { id: string; name: string; size: number; text?: string };
+type AgentModel = { id: string; label: string; hint: string };
 
-const INITIAL_SESSIONS: AgentSession[] = [
-  { id: 'current', title: 'Новая сессия', updated: Date.now() },
-  { id: 'design', title: 'Дизайн-система и визуал', updated: Date.now() - 1000 * 60 * 42 },
-  { id: 'perf', title: '180 FPS и оптимизация', updated: Date.now() - 1000 * 60 * 60 * 5 },
-  { id: 'agent', title: 'Управление эмоциями агента', updated: Date.now() - 1000 * 60 * 60 * 26 },
+const AGENT_STORE_KEY = 'uncanny-eye:agent-workspace-v1';
+const AGENT_MODEL_KEY = 'uncanny-eye:agent-model-v1';
+
+const AGENT_MODELS: AgentModel[] = [
+  { id: 'builtin', label: 'Uncanny Local', hint: 'встроенный Rust-агент, офлайн' },
+  { id: 'ollama', label: 'Ollama', hint: 'локальная модель · 127.0.0.1:11434' },
+  { id: 'gemini', label: 'Google AI Studio', hint: 'Gemini · ключ GEMINI_API_KEY' },
+  { id: 'openai', label: 'ChatGPT', hint: 'OpenAI · ключ OPENAI_API_KEY' },
 ];
+
+type AgentWorkspace = {
+  sessions: AgentSession[];
+  active: string;
+  history: Record<string, ChatMessage[]>;
+};
+
+function freshSession(): AgentSession {
+  return { id: 'current', title: 'Новая сессия', updated: Date.now() };
+}
+
+function loadWorkspace(): AgentWorkspace {
+  const fallback: AgentWorkspace = { sessions: [freshSession()], active: 'current', history: { current: [] } };
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(AGENT_STORE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<AgentWorkspace>;
+    if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length === 0) return fallback;
+    const sessions = parsed.sessions.filter((s): s is AgentSession => !!s && typeof s.id === 'string');
+    if (!sessions.length) return fallback;
+    const history: Record<string, ChatMessage[]> = {};
+    for (const s of sessions) {
+      const list = parsed.history?.[s.id];
+      history[s.id] = Array.isArray(list)
+        ? list.filter((m): m is ChatMessage => !!m && typeof m.text === 'string' && typeof m.role === 'string')
+        : [];
+    }
+    const active = typeof parsed.active === 'string' && sessions.some((s) => s.id === parsed.active)
+      ? parsed.active
+      : sessions[0].id;
+    return { sessions, active, history };
+  } catch {
+    return fallback;
+  }
+}
+
+function loadModel(): string {
+  try {
+    if (typeof localStorage === 'undefined') return 'builtin';
+    const saved = localStorage.getItem(AGENT_MODEL_KEY);
+    return AGENT_MODELS.some((m) => m.id === saved) ? (saved as string) : 'builtin';
+  } catch {
+    return 'builtin';
+  }
+}
 
 const QUICK_PROMPTS = [
   'Покажи спокойствие и посмотри на курсор',
-  'Включи анимацию «Внимание» и расскажи, что ты видишь',
+  'Покажи благоговение и расскажи, что ты видишь',
   'Покажи восторг и плавно переведи взгляд вверх',
 ];
 
@@ -74,7 +125,7 @@ function findOrganismLabel(id: string) {
   return ORGANISM_LIST.find((o) => o.id === id)?.label ?? id;
 }
 
-/** Built-in lightweight responder used when OpenCode CLI / Tauri runtime is absent. */
+/** Built-in responder used only when running outside the desktop runtime. */
 function localAgentReply(prompt: string, ctrl: EyeController): string {
   const p = prompt.toLowerCase();
   const setEmotion = (emotion: EmotionId, intensity = 0.86) => {
@@ -126,7 +177,7 @@ function localAgentReply(prompt: string, ctrl: EyeController): string {
     return 'Сбрасываю взгляд и возвращаю нейтральную эмоцию.';
   }
   setEmotion('focus', 0.82);
-  return `Принял запрос: «${prompt.slice(0, 160)}». Перевожу глаз в режим внимания. Полноценный OpenCode-агент подключится через Tauri-мост run_agent_prompt, когда запущено desktop-приложение.`;
+  return `Принял запрос: «${prompt.slice(0, 160)}». Перевожу глаз в режим внимания. Настольное приложение обрабатывает запросы встроенным Rust-агентом.`;
 }
 
 const PUPIL_SHAPES: { id: PupilShapeMode; label: string }[] = [
@@ -172,16 +223,21 @@ export function AgentShell() {
   const [docked, setDocked] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('look');
-  const [sessions, setSessions] = useState<AgentSession[]>(INITIAL_SESSIONS);
-  const [activeSession, setActiveSession] = useState('current');
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sessions, setSessions] = useState<AgentSession[]>(() => loadWorkspace().sessions);
+  const [activeSession, setActiveSession] = useState<string>(() => loadWorkspace().active);
+  const [history, setHistory] = useState<Record<string, ChatMessage[]>>(() => loadWorkspace().history);
+  const [model, setModel] = useState<string>(loadModel);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('Готов к работе');
+  const [status, setStatus] = useState('Встроенный агент готов');
   const [micNote, setMicNote] = useState('');
   const chatRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const ctrlRef = useRef<EyeController | null>(null);
+  const messages = history[activeSession] ?? [];
 
   const voice = useVoiceInput({
     onText: (text) => {
@@ -262,72 +318,169 @@ export function AgentShell() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, busy]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(AGENT_STORE_KEY, JSON.stringify({ sessions, active: activeSession, history }));
+    } catch {
+      /* storage disabled: keep in memory */
+    }
+  }, [sessions, activeSession, history]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AGENT_MODEL_KEY, model);
+    } catch {
+      /* ignore */
+    }
+  }, [model]);
+
   const activeTitle = useMemo(
     () => sessions.find((s) => s.id === activeSession)?.title ?? 'Новая сессия',
     [sessions, activeSession],
   );
 
+  const modelInfo = AGENT_MODELS.find((m) => m.id === model) ?? AGENT_MODELS[0];
+
+  const appendMessage = useCallback((sid: string, msg: ChatMessage) => {
+    setHistory((prev) => ({ ...prev, [sid]: [...(prev[sid] ?? []), msg] }));
+  }, []);
+
   const newSession = useCallback(() => {
     const id = `s-${Date.now().toString(36)}`;
     const s: AgentSession = { id, title: 'Новая сессия', updated: Date.now() };
     setSessions((prev) => [s, ...prev]);
+    setHistory((prev) => ({ ...prev, [id]: [] }));
     setActiveSession(id);
-    setMessages([]);
     setPrompt('');
+    setAttachments([]);
     setDocked(false);
     ctrlRef.current?.setEmotion('neutral', { intensity: 0.78 });
     setStatus('Новая сессия');
     promptRef.current?.focus();
   }, []);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === 'n') {
+        e.preventDefault();
+        newSession();
+      } else if (mod && key === 'k') {
+        e.preventDefault();
+        promptRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setModelOpen(false);
+        setSettingsOpen(false);
+      }
+    };
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target?.closest?.('.agent-model-wrap')) setModelOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onDown);
+    };
+  }, [newSession]);
+
   const submit = useCallback(
     async (raw?: string) => {
-      const text = (raw ?? prompt).trim();
-      if (!text || busy) return;
-      const userMsg: ChatMessage = { id: uid(), role: 'user', text };
-      setMessages((prev) => [...prev, userMsg]);
+      const typed = (raw ?? prompt).trim();
+      if (!typed || busy) return;
+      const sid = activeSession;
+      const attached = attachments;
+      const suffix = attached.length ? `\n\n[Вложения: ${attached.map((a) => a.name).join(', ')}]` : '';
+      const backendInput = attached.length
+        ? `${typed}\n\nПрикреплённые файлы:\n${attached
+            .map((a) => `--- ${a.name} ---\n${(a.text ?? '(бинарный или слишком большой файл)').slice(0, 12000)}`)
+            .join('\n\n')}`
+        : typed;
+      appendMessage(sid, { id: uid(), role: 'user', text: `${typed}${suffix}` });
       setPrompt('');
+      setAttachments([]);
       setBusy(true);
       setDocked(true);
-      setStatus('Думаю...');
+      setStatus(`${modelInfo.label} работает...`);
       setSessions((prev) =>
         prev.map((s) =>
-          s.id === activeSession
-            ? { ...s, title: s.title === 'Новая сессия' ? text.slice(0, 42) : s.title, updated: Date.now() }
+          s.id === sid
+            ? { ...s, title: s.title === 'Новая сессия' ? typed.slice(0, 42) : s.title, updated: Date.now() }
             : s,
         ),
       );
       const ctrl = ctrlRef.current;
       ctrl?.setEmotion('focus', { intensity: 0.86 });
       let reply = '';
+      let appliedEmotion = false;
       try {
         const invoke = (window as any).__TAURI__?.core?.invoke;
         if (typeof invoke === 'function') {
-          setStatus('OpenCode агент работает...');
           const result = await invoke('run_agent_prompt', {
-            prompt: text,
-            sessionId: activeSession,
+            prompt: backendInput,
+            sessionId: sid,
+            model,
           });
           if (typeof result === 'string') reply = result;
-          else if (result && typeof result.output === 'string') reply = result.output;
+          else if (result && typeof result.output === 'string') {
+            reply = result.output;
+            if (ctrl && typeof result.emotion === 'string') {
+              ctrl.setEmotion(result.emotion as EmotionId, {
+                intensity: Number(result.intensity ?? 0.86),
+              });
+              appliedEmotion = true;
+            }
+            if (result.action === 'open_settings') setSettingsOpen(true);
+            if (result.action === 'close_settings') setSettingsOpen(false);
+          }
         }
       } catch (err) {
-        reply = `OpenCode CLI пока недоступен (${err instanceof Error ? err.message : String(err)}).\n\n${ctrl ? localAgentReply(text, ctrl) : ''}`;
+        const note = err instanceof Error ? err.message : String(err);
+        reply = ctrl ? localAgentReply(typed, ctrl) : `Не удалось получить ответ: ${note}`;
+        appliedEmotion = true;
       }
-      if (!reply) reply = ctrl ? localAgentReply(text, ctrl) : 'Готово.';
-      setMessages((prev) => [...prev, { id: uid(), role: 'assistant', text: reply }]);
+      if (!reply) {
+        reply = ctrl ? localAgentReply(typed, ctrl) : 'Готово.';
+        appliedEmotion = true;
+      }
+      appendMessage(sid, { id: uid(), role: 'assistant', text: reply });
       setBusy(false);
       setStatus('Готов к работе');
-      if (ctrl) {
-        const p = text.toLowerCase();
+      if (ctrl && !appliedEmotion) {
+        const p = typed.toLowerCase();
         if (!/(злост|гнев|ярост|rage|восторг|благогов|awe|любов|симпат|love|страх|fear|любопыт|curios|подозр|suspicion|спокой|neutral|фокус|focus|сон|sleep)/.test(p)) {
           ctrl.setEmotion('curiosity', { intensity: 0.72 });
         }
       }
       window.setTimeout(() => promptRef.current?.focus(), 30);
     },
-    [activeSession, busy, prompt],
+    [activeSession, appendMessage, attachments, busy, model, modelInfo.label, prompt],
   );
+
+  const pickFiles = useCallback(async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const list = Array.from(files).slice(0, 6);
+    const picked: Attachment[] = [];
+    for (const f of list) {
+      let text: string | undefined;
+      if (f.size <= 256 * 1024 && /^(text\/|application\/(json|xml|javascript|typescript)|image\/svg)/.test(f.type || 'text/plain')) {
+        try {
+          text = await f.text();
+        } catch {
+          text = undefined;
+        }
+      }
+      picked.push({ id: uid(), name: f.name, size: f.size, text });
+    }
+    setAttachments((prev) => {
+      const ids = new Set(prev.map((a) => a.name + a.size));
+      const merged = [...prev, ...picked.filter((a) => !ids.has(a.name + a.size))];
+      return merged.slice(0, 6);
+    });
+    promptRef.current?.focus();
+  }, []);
 
   const applyConfig = useCallback(
     (patch: Partial<EyeConfig>) => {
@@ -422,11 +575,12 @@ export function AgentShell() {
               type="button"
               className={s.id === activeSession ? 'is-active' : ''}
               onClick={() => {
+                if (s.id === activeSession) return;
                 setActiveSession(s.id);
-                if (s.id !== activeSession) {
-                  setMessages([]);
-                  setDocked(false);
-                }
+                setPrompt('');
+                setAttachments([]);
+                setModelOpen(false);
+                setDocked((history[s.id]?.length ?? 0) > 0);
               }}
               title={s.title}
             >
@@ -438,7 +592,7 @@ export function AgentShell() {
         <div className="agent-side-bottom">
           <div className="agent-connection">
             <span className="dot" />
-            <span>eye-daemon · 127.0.0.1</span>
+            <span>uncanny-core · rust</span>
           </div>
           <button type="button" className="agent-side-action" onClick={() => setSettingsOpen((v) => !v)}>
             <Settings size={15} />
@@ -502,8 +656,6 @@ export function AgentShell() {
         </section>
 
         <div className={`agent-eye-cloud ${docked ? 'is-docked' : ''}`} data-docked={docked ? '1' : '0'}>
-          <div className="agent-eye-reticle" aria-hidden="true" />
-          <div className="agent-eye-aura" aria-hidden="true" />
           <div className="agent-eye-disc">
             {controller ? (
               <EyeCanvas
@@ -570,6 +722,34 @@ export function AgentShell() {
             }}
           >
             <span className="agent-prompt-mark" aria-hidden="true">›</span>
+            {attachments.length > 0 && (
+              <div className="agent-attachments" aria-label="Прикреплённые файлы">
+                {attachments.map((a) => (
+                  <span key={a.id} className="agent-attachment">
+                    <Paperclip size={12} />
+                    <span>{a.name}</span>
+                    <small>{a.size < 1024 ? `${a.size} Б` : `${Math.round(a.size / 1024)} КБ`}</small>
+                    <button
+                      type="button"
+                      aria-label={`Убрать ${a.name}`}
+                      onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                void pickFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
             <textarea
               ref={promptRef}
               value={prompt}
@@ -586,7 +766,13 @@ export function AgentShell() {
             />
             <div className="agent-composer-bar">
               <div className="agent-composer-left">
-                <button type="button" className="agent-icon-btn" title="Прикрепить файл" aria-label="Прикрепить файл">
+                <button
+                  type="button"
+                  className="agent-icon-btn"
+                  title="Прикрепить файл"
+                  aria-label="Прикрепить файл"
+                  onClick={() => fileRef.current?.click()}
+                >
                   <Paperclip size={17} />
                 </button>
                 <button
@@ -600,11 +786,41 @@ export function AgentShell() {
                 >
                   {voice.state === 'listening' ? <MicOff size={17} /> : <Mic size={17} />}
                 </button>
-                <span className="agent-model">
-                  <span className="dot" />
-                  local agent
-                  <ChevronDown size={13} />
-                </span>
+                <div className="agent-model-wrap">
+                  <button
+                    type="button"
+                    className="agent-model"
+                    title={modelInfo.hint}
+                    aria-haspopup="listbox"
+                    aria-expanded={modelOpen}
+                    onClick={() => setModelOpen((v) => !v)}
+                  >
+                    <span className="dot" />
+                    {modelInfo.label}
+                    <ChevronDown size={13} />
+                  </button>
+                  {modelOpen && (
+                    <div className="agent-model-menu" role="listbox" aria-label="Модель агента">
+                      {AGENT_MODELS.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="option"
+                          aria-selected={m.id === model}
+                          className={m.id === model ? 'is-active' : ''}
+                          onClick={() => {
+                            setModel(m.id);
+                            setModelOpen(false);
+                            setStatus(`Модель: ${m.label}`);
+                          }}
+                        >
+                          <strong>{m.label}</strong>
+                          <small>{m.hint}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
               <button type="submit" className="agent-send" disabled={!prompt.trim() || busy} aria-label="Отправить">
                 <Send size={16} />
@@ -615,6 +831,8 @@ export function AgentShell() {
             <span><kbd>Enter</kbd> отправить</span>
             <span><kbd>Shift+Enter</kbd> новая строка</span>
             <span><kbd>Ctrl+N</kbd> сессия</span>
+            <span><kbd>Ctrl+K</kbd> фокус</span>
+            <span><kbd>Esc</kbd> закрыть</span>
           </div>
         </footer>
 

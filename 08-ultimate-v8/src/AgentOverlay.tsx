@@ -55,6 +55,7 @@ export function AgentOverlay() {
         .listen('cursor-gaze', (ev: any) => {
           const p = ev?.payload;
           if (typeof p?.nx === 'number' && typeof p?.ny === 'number') {
+            window.dispatchEvent(new Event('uncanny-eye-activity'));
             ctrl.setTarget(p.nx, p.ny, { duration: 0.18 });
           }
         })
@@ -163,6 +164,7 @@ export function AgentOverlay() {
         };
 
         const applyEvent = (ev: any) => {
+          window.dispatchEvent(new Event('uncanny-eye-activity'));
           if (!ev || typeof ev !== 'object') return;
           if (ev.state) applyLook(ev.state);
           switch (ev.event) {
