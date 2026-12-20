@@ -36,7 +36,20 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
     };
 
     let (output, emotion, intensity, action, engine) = if let Some((text, p)) = external {
-        (text, None, 0.86_f32, None, p)
+        if let Some((clean_text, d_em, d_int, d_act)) = parse_eye_directive(&text) {
+            let clean_text = if clean_text.is_empty() { "Готово.".to_string() } else { clean_text };
+            (clean_text, d_em, d_int.unwrap_or(0.86), d_act, p)
+        } else {
+            // Some OpenAI-compatible models refuse to "execute commands" instead of
+            // emitting a directive. For explicit short avatar commands the host
+            // applies the deterministic builtin action so the eye always responds.
+            let (b_text, b_em, b_amp, b_act) = builtin_reply(clean);
+            if (b_em.is_some() || b_act.is_some()) && clean.chars().count() <= 180 {
+                (b_text, b_em, b_amp, b_act, p)
+            } else {
+                (text, None, 0.86_f32, None, p)
+            }
+        }
     } else {
         let (text, em, amp, act) = builtin_reply(clean);
         let text = match &note {
@@ -92,6 +105,14 @@ fn builtin_reply(prompt: &str) -> (String, Option<&'static str>, f32, Option<&'s
     let p = prompt.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| p.contains(w));
 
+    if has(&["любую эмоц", "любая эмоц", "какую-нибудь эмоц", "какую нибудь эмоц", "покажи эмоц", "покажи любую"]) {
+        return (
+            "Показываю благоговение: широко раскрытый глаз, мягкий блик и замедленный взгляд вверх.".to_string(),
+            Some("awe"),
+            0.94,
+            None,
+        );
+    }
     if has(&["посмотри влево", "глянь влево", "look left"]) {
         return ("Смотрю влево.".to_string(), Some("focus"), 0.86, Some("look_left"));
     }
@@ -243,6 +264,73 @@ fn builtin_reply(prompt: &str) -> (String, Option<&'static str>, f32, Option<&'s
         0.84,
         None,
     )
+}
+
+fn valid_emotion(name: &str) -> Option<&'static str> {
+    match name.trim().to_lowercase().as_str() {
+        "neutral" => Some("neutral"),
+        "shock" => Some("shock"),
+        "love" => Some("love"),
+        "strongly-in-love" => Some("strongly-in-love"),
+        "rage" => Some("rage"),
+        "fear" => Some("fear"),
+        "focus" => Some("focus"),
+        "disgust" => Some("disgust"),
+        "sadness" => Some("sadness"),
+        "sleepy" => Some("sleepy"),
+        "hunt" => Some("hunt"),
+        "dream" => Some("dream"),
+        "curiosity" => Some("curiosity"),
+        "suspicion" => Some("suspicion"),
+        "awe" => Some("awe"),
+        _ => None,
+    }
+}
+
+fn static_action(name: &str) -> Option<&'static str> {
+    match name.trim().to_lowercase().as_str() {
+        "open_settings" => Some("open_settings"),
+        "close_settings" => Some("close_settings"),
+        "look_left" => Some("look_left"),
+        "look_right" => Some("look_right"),
+        "look_up" => Some("look_up"),
+        "look_down" => Some("look_down"),
+        "follow_cursor" => Some("follow_cursor"),
+        "blink" => Some("blink"),
+        _ => None,
+    }
+}
+
+/// Parses `<eye>{"emotion":"awe","intensity":0.94,"gaze":"left","blink":true}</eye>`
+/// from an external model answer, returning clean text + command fields.
+fn parse_eye_directive(text: &str) -> Option<(String, Option<&'static str>, Option<f32>, Option<&'static str>)> {
+    let start = text.find("<eye>")?;
+    let end_rel = text[start + 5..].find("</eye>")?;
+    let inner = text[start + 5..start + 5 + end_rel].trim();
+    let value: Value = serde_json::from_str(inner).ok()?;
+    let em = value["emotion"].as_str().and_then(valid_emotion);
+    let inten = value["intensity"].as_f64().map(|v| (v as f32).clamp(0.0, 1.0));
+    let mut action = value["action"].as_str().and_then(static_action);
+    if action.is_none() {
+        if let Some(gaze) = value["gaze"].as_str() {
+            action = match gaze.trim().to_lowercase().as_str() {
+                "left" => Some("look_left"),
+                "right" => Some("look_right"),
+                "up" => Some("look_up"),
+                "down" => Some("look_down"),
+                "cursor" | "follow" => Some("follow_cursor"),
+                _ => None,
+            };
+        }
+    }
+    if action.is_none() && value["blink"].as_bool().unwrap_or(false) {
+        action = Some("blink");
+    }
+    if em.is_none() && action.is_none() {
+        return None;
+    }
+    let clean = format!("{}{}", &text[..start], &text[start + 5 + end_rel + 6..]).trim().to_string();
+    Some((clean, em, inten, action))
 }
 
 fn call_external(provider: &str, prompt: &str, history: &[Value]) -> Result<String, String> {
@@ -444,6 +532,24 @@ fn post_with_timeout(url: &str, headers: &[(&str, &str)], body: &Value, timeout:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eye_directive_parses_and_is_stripped() {
+        let (text, em, inten, act) =
+            parse_eye_directive("Показываю восторг.\n<eye>{\"emotion\":\"awe\",\"intensity\":0.94}</eye>").unwrap();
+        assert_eq!(text, "Показываю восторг.");
+        assert_eq!(em, Some("awe"));
+        assert_eq!(inten, Some(0.94));
+        assert_eq!(act, None);
+        let (_, em2, _, act2) =
+            parse_eye_directive("Смотрю влево <eye>{\"gaze\":\"left\"}</eye>").unwrap();
+        assert_eq!(em2, None);
+        assert_eq!(act2, Some("look_left"));
+        let (_, em3, _, act3) = parse_eye_directive("Моргаю <eye>{\"emotion\":\"curiosity\",\"blink\":true}</eye>").unwrap();
+        assert_eq!(em3, Some("curiosity"));
+        assert_eq!(act3, Some("blink"));
+        assert!(parse_eye_directive("обычный текст без директивы").is_none());
+    }
 
     #[test]
     fn provider_routes_models() {
