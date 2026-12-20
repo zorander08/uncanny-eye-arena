@@ -331,7 +331,7 @@ export function AgentShell() {
           return;
         }
         if (!saved) {
-          ctrl.applyPreset('masc-steel');
+          ctrl.applyPreset('fem-cerulean');
           ctrl.setConfig({
             renderMode: 'ascii',
             colorMode: 'truecolor',

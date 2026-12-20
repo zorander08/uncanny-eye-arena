@@ -103,7 +103,7 @@ export function App() {
           return;
         }
         if (!saved) {
-          ctrl.applyPreset('masc-steel');
+          ctrl.applyPreset('fem-cerulean');
           ctrl.setConfig({ renderMode: 'ascii', colorMode: 'truecolor', pixelMode: 'hd', emotion: 'neutral' });
         }
         applyPhosphorDefaults(ctrl);

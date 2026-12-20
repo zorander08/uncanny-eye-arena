@@ -3911,7 +3911,7 @@ impl EyeRenderer {
                         }
                     };
 
-                    if glyph == ' ' && bg_mix < 0.02 {
+                    if glyph == ' ' && bg_mix < 0.02 && !s.is_body {
                         self.has_bg[i] = 0;
                         self.bg_rgba[i * 4 + 3] = 0;
                         continue;
@@ -3943,6 +3943,28 @@ impl EyeRenderer {
                         let br = lerp(bg_base[0], s.rgb[0], clamp(bg_mix, 0.0, 0.94));
                         let bg = lerp(bg_base[1], s.rgb[1], clamp(bg_mix, 0.0, 0.94));
                         let bb = lerp(bg_base[2], s.rgb[2], clamp(bg_mix, 0.0, 0.94));
+                        let (tbg, _) =
+                            transform_color(br, bg, bb, config.color_mode, s.reg, c, r, true);
+                        let br8 = clamp(tbg[0], 0.0, 255.0) as u8;
+                        let bg8 = clamp(tbg[1], 0.0, 255.0) as u8;
+                        let bb8 = clamp(tbg[2], 0.0, 255.0) as u8;
+                        self.bg[o3] = br8;
+                        self.bg[o3 + 1] = bg8;
+                        self.bg[o3 + 2] = bb8;
+                        let o4 = i * 4;
+                        self.bg_rgba[o4] = br8;
+                        self.bg_rgba[o4 + 1] = bg8;
+                        self.bg_rgba[o4 + 2] = bb8;
+                        self.bg_rgba[o4 + 3] = 255;
+                        self.has_bg[i] = 1;
+                    } else if s.is_body && s.alpha > 0.12 {
+                        // Fill Void leaves bg_mix at zero, but a transparent-canvas
+                        // overlay still needs opaque body cells (pupil, sclera,
+                        // iris) or the desktop shows through the eye. Derive a
+                        // muted eye-colored base from the sampled body color.
+                        let br = s.rgb[0] * 0.72;
+                        let bg = s.rgb[1] * 0.72;
+                        let bb = s.rgb[2] * 0.72;
                         let (tbg, _) =
                             transform_color(br, bg, bb, config.color_mode, s.reg, c, r, true);
                         let br8 = clamp(tbg[0], 0.0, 255.0) as u8;
