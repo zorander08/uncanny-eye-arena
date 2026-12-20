@@ -319,6 +319,7 @@ export function AgentOverlay() {
           useAtlas
           auto180Hz
           transparent
+          fit
           className="h-full w-full"
           ariaStatus={`UNCANNY EYE overlay: ${status}`}
         />

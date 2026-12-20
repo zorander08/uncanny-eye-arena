@@ -664,6 +664,7 @@ export function AgentShell() {
                 useAtlas
                 auto180Hz={!!config?.motion.adaptive}
                 transparent
+                fit
                 className="agent-eye-canvas"
                 ariaStatus="Глаз агента UNCANNY EYE"
               />

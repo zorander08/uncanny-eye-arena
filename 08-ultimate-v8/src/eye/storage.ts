@@ -174,7 +174,7 @@ export function sanitizeConfig(raw: unknown): EyeConfig {
 
 export function loadSavedConfig(): EyeConfig | null {
   try {
-    const key = 'uncanny-eye:phosphor-v4';
+    const key = 'uncanny-eye:phosphor-v5';
     const migrate = (cfg: EyeConfig) => {
       let fresh = true;
       try {
@@ -184,7 +184,7 @@ export function loadSavedConfig(): EyeConfig | null {
         fresh = true;
       }
       if (!fresh) return cfg;
-      const next: EyeConfig = { ...cfg, renderMode: 'ascii', colorMode: 'truecolor', pixelMode: 'hd', pixelSmoothing: true };
+      const next: EyeConfig = { ...cfg, renderMode: 'ascii', colorMode: 'truecolor', pixelMode: 'hd', pixelSmoothing: true, zoom: 1.0 };
       try {
         localStorage.setItem(CONFIG_KEY, JSON.stringify(next));
       } catch {

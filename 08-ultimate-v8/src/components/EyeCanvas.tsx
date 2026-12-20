@@ -25,6 +25,8 @@ interface EyeCanvasProps {
   className?: string;
   /** Render onto a transparent canvas (overlay + agent shell): no backdrop fill. */
   transparent?: boolean;
+  /** Keep the whole eye inside the viewport: zoom > 1 scales no further than fit. */
+  fit?: boolean;
 }
 
 /**
@@ -37,7 +39,7 @@ interface EyeCanvasProps {
  * - Optional `auto180Hz` adaptive scale (OFF by default so full clarity is preserved).
  */
 export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function EyeCanvas(
-  { controller, onTelemetry, active = true, useAtlas = true, auto180Hz = false, ariaStatus, className = '', transparent = false },
+  { controller, onTelemetry, active = true, useAtlas = true, auto180Hz = false, ariaStatus, className = '', transparent = false, fit = false },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -49,12 +51,14 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
   const useAtlasRef = useRef(useAtlas);
   const auto180Ref = useRef(auto180Hz);
   const transparentRef = useRef(transparent);
+  const fitRef = useRef(fit);
 
   telemetryCbRef.current = onTelemetry;
   activeRef.current = active;
   useAtlasRef.current = useAtlas;
   auto180Ref.current = auto180Hz;
   transparentRef.current = transparent;
+  fitRef.current = fit;
 
   useImperativeHandle(ref, () => ({
     get canvas() {
@@ -224,7 +228,8 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const cfg = controller.getEffectiveConfig();
-      zoomSmoothRef.current += (cfg.zoom - zoomSmoothRef.current) * (1 - Math.exp(-dt / 0.14));
+      const targetZoom = fitRef.current ? Math.min(0.92, cfg.zoom) : cfg.zoom;
+      zoomSmoothRef.current += (targetZoom - zoomSmoothRef.current) * (1 - Math.exp(-dt / 0.14));
       controller.setNearFocus(Math.min(1, Math.max(0, (zoomSmoothRef.current - 1) * 1.4)));
 
       const modeKey = `${cfg.renderMode}:${cfg.pixelMode}:${auto180Ref.current ? 1 : 0}`;
@@ -491,7 +496,8 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const cur = controller.getConfig().zoom;
-      const next = Math.min(2.0, Math.max(0.55, cur * (e.deltaY > 0 ? 0.94 : 1.06)));
+      const maxZoom = fitRef.current ? 0.92 : 2.0;
+      const next = Math.min(maxZoom, Math.max(0.55, cur * (e.deltaY > 0 ? 0.94 : 1.06)));
       controller.setConfig({ zoom: next });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
