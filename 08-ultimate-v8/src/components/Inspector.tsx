@@ -2,7 +2,7 @@
 import BenchmarkWorker from '../eye/benchmark.worker?worker&inline';
 import { loadWasmModule } from '../eye/wasmBridge';
 import { SlidersHorizontal, RotateCcw, PanelRightClose } from 'lucide-react';
-import {MotionPanel,MoreTabs} from './MotionPanel';
+import {MotionPanel} from './MotionPanel';
 import { Emotions } from './Emotions';
 import { memo, useState, useRef, useEffect } from 'react';
 import {
@@ -152,13 +152,19 @@ function InspectorPanel({
           <button value="reset" onClick={() => controller.reset()}>Сбросить</button>
         </form>
       </dialog>
-      <div className="panelTabs">
-        {TABS.slice(0, 3).map((t) => (
-          <button key={t.id} aria-pressed={tab === t.id} onClick={() => onTab(t.id)}>
+      <div className="panelTabs" role="tablist" aria-label="Разделы инспектора">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            aria-pressed={tab === t.id}
+            onClick={() => onTab(t.id)}
+          >
             {t.label}
           </button>
         ))}
-        <MoreTabs items={TABS.slice(3)} tab={tab} onTab={onTab}/>
       </div>
       <div key={tab} className="panelBody min-h-0 flex-1 space-y-4 overflow-y-auto">
         {tab === 'anatomy' && (

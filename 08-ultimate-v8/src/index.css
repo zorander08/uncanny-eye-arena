@@ -1831,3 +1831,31 @@ summary:focus-visible {
     font-size: 11px;
   }
 }
+
+
+/* v8.1: flat, all-visible, scrollable Inspector tabs (no native-looking More menu) */
+.panelTabs {
+  justify-content: flex-start;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255,255,255,.16) transparent;
+  padding-bottom: 2px;
+}
+.panelTabs::-webkit-scrollbar { height: 4px; }
+.panelTabs::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16); border-radius: 4px; }
+.panelTabs button {
+  height: 38px;
+  padding: 0 10px 9px;
+  flex: 0 0 auto;
+  border-radius: 8px 8px 0 0;
+  font-size: 12.5px;
+  letter-spacing: .01em;
+}
+.panelTabs button:hover { background: rgba(255,255,255,.04); }
+.panelTabs button[aria-pressed='true'] {
+  background: rgba(122,162,247,.10);
+  color: #9db8ff;
+}
+.panelTabs button[aria-pressed='true']:after { left: 8px; right: 8px; background: #7AA2F7; }
