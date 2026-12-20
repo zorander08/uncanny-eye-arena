@@ -663,6 +663,7 @@ export function AgentShell() {
                 onTelemetry={setTelemetry}
                 useAtlas
                 auto180Hz={!!config?.motion.adaptive}
+                transparent
                 className="agent-eye-canvas"
                 ariaStatus="Глаз агента UNCANNY EYE"
               />

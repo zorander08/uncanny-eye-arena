@@ -306,11 +306,6 @@ export function AgentOverlay() {
           position: 'relative',
           width: '100%',
           height: '100%',
-          filter: 'drop-shadow(0 2px 10px rgba(0,0,0,0.5))',
-          WebkitMaskImage:
-            'radial-gradient(ellipse 62% 58% at 50% 50%, #000 42%, rgba(0,0,0,0.92) 58%, transparent 78%)',
-          maskImage:
-            'radial-gradient(ellipse 62% 58% at 50% 50%, #000 42%, rgba(0,0,0,0.92) 58%, transparent 78%)',
         }}
       >
         <EyeCanvas
@@ -323,6 +318,7 @@ export function AgentOverlay() {
           }}
           useAtlas
           auto180Hz
+          transparent
           className="h-full w-full"
           ariaStatus={`UNCANNY EYE overlay: ${status}`}
         />

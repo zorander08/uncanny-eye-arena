@@ -247,7 +247,7 @@ pub struct EyeRenderer {
     pub atlas: GlyphAtlas,
     composed_cells: Vec<(u32, [u8; 6])>,
     composed_alpha: Vec<u8>,
-    composed_layout: (usize, usize, usize, usize, u64),
+    composed_layout: (usize, usize, usize, usize, u64, bool),
     pub ascii_rgba: Vec<u8>,
     pub ascii_rgba_w: usize,
     pub ascii_rgba_h: usize,
@@ -315,7 +315,7 @@ impl EyeRenderer {
             atlas: GlyphAtlas::default(),
             composed_cells: Vec::new(),
             composed_alpha: Vec::new(),
-            composed_layout: (0,0,0,0,0),
+            composed_layout: (0,0,0,0,0,false),
             ascii_rgba: Vec::new(),
             ascii_rgba_w: 0,
             ascii_rgba_h: 0,
@@ -3999,7 +3999,7 @@ impl EyeRenderer {
 
     /// Software-composites the latest ASCII/Unicode cell frame into `ascii_rgba` using the
     /// uploaded `GlyphAtlas` (ported from `180-frames-best-eye`). Returns count of missing glyphs.
-    pub fn composite_ascii(&mut self, show_bg: bool) -> usize {
+    pub fn composite_ascii(&mut self, show_bg: bool, transparent: bool) -> usize {
         let gw = self.atlas.cell_w;
         let gh = self.atlas.cell_h;
         if gw == 0 || gh == 0 || self.cols == 0 || self.rows == 0 || self.last_is_pixel {
@@ -4011,7 +4011,7 @@ impl EyeRenderer {
         let out_h = rows * gh;
         // Cache is independent of the terminal diff buffer. Invalidate even when a
         // new atlas reuses the same allocation, or cells keep the same total area.
-        let layout = (cols, rows, gw, gh, self.atlas.revision);
+        let layout = (cols, rows, gw, gh, self.atlas.revision, transparent);
         let reuse = self.composed_layout == layout && self.composed_alpha == self.atlas.alpha;
         if !reuse {
             self.composed_cells.resize(cols * rows, (0, [0; 6]));
@@ -4048,12 +4048,29 @@ impl EyeRenderer {
                 let Some(slot) = slot.filter(|_| cp != 32) else {
                     for gy in 0..gh {
                         let dst = (py_base + gy) * row_stride_bytes + px_base;
+                        let px_val = if transparent { [0, 0, 0, 0] } else { [br, bgc, bb, 255] };
                         for px in self.ascii_rgba[dst..dst + gw * 4].chunks_exact_mut(4) {
-                            px.copy_from_slice(&[br, bgc, bb, 255]);
+                            px.copy_from_slice(&px_val);
                         }
                     }
                     continue;
                 };
+                if transparent {
+                    let far = self.fg[co];
+                    let fag = self.fg[co + 1];
+                    let fab = self.fg[co + 2];
+                    let mask_base = slot * glyph_stride;
+                    for gy in 0..gh {
+                        let dst_row = (py_base + gy) * row_stride_bytes + px_base;
+                        let src_row = mask_base + gy * gw;
+                        let dst_slice = &mut self.ascii_rgba[dst_row..dst_row + gw * 4];
+                        let src_slice = &self.atlas.alpha[src_row..src_row + gw];
+                        for (px, &av) in dst_slice.chunks_exact_mut(4).zip(src_slice.iter()) {
+                            px.copy_from_slice(&[far, fag, fab, av]);
+                        }
+                    }
+                    continue;
+                }
                 // Separate 16-bit lanes for R/B. Both weighted sums fit in 0..65280.
                 let fg_rb = self.fg[co] as u32 | ((self.fg[co + 2] as u32) << 16);
                 let bg_rb = br as u32 | ((bb as u32) << 16);

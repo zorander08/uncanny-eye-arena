@@ -607,10 +607,8 @@
   position: relative;
   width: 100%;
   height: 100%;
-  overflow: hidden;
+  overflow: visible;
   background: transparent;
-  -webkit-mask-image: radial-gradient(ellipse 66% 62% at 50% 50%, #000 50%, rgba(0, 0, 0, 0.96) 70%, transparent 88%);
-  mask-image: radial-gradient(ellipse 66% 62% at 50% 50%, #000 50%, rgba(0, 0, 0, 0.96) 70%, transparent 88%);
 }
 
 .agent-eye-canvas {

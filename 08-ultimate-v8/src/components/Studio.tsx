@@ -57,6 +57,7 @@ export function Header({
   openApi,
   openHelp,
   openInspector,
+  onBack,
 }: {
   anatomy: EyeConfig['anatomy'];
   onAnatomy: (id: EyeConfig['anatomy']) => void;
@@ -66,6 +67,7 @@ export function Header({
   openApi: () => void;
   openHelp: () => void;
   openInspector?: () => void;
+  onBack?: () => void;
 }) {
   const [show, setShow] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -120,6 +122,12 @@ export function Header({
         ))}
       </div>
       <nav aria-label="Инструменты">
+        {onBack && (
+          <button className="backToAgent" title="Вернуться в агентскую среду (Esc)" onClick={onBack}>
+            <ChevronLeft />
+            <span>Агент</span>
+          </button>
+        )}
         {openInspector && (
           <button title="Открыть инспектор" onClick={openInspector}>
             <PanelRightOpen />

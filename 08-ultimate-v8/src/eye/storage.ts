@@ -174,8 +174,26 @@ export function sanitizeConfig(raw: unknown): EyeConfig {
 
 export function loadSavedConfig(): EyeConfig | null {
   try {
+    const key = 'uncanny-eye:phosphor-v4';
+    const migrate = (cfg: EyeConfig) => {
+      let fresh = true;
+      try {
+        fresh = localStorage.getItem(key) !== '1';
+        if (fresh) localStorage.setItem(key, '1');
+      } catch {
+        fresh = true;
+      }
+      if (!fresh) return cfg;
+      const next: EyeConfig = { ...cfg, renderMode: 'ascii', colorMode: 'truecolor', pixelMode: 'hd', pixelSmoothing: true };
+      try {
+        localStorage.setItem(CONFIG_KEY, JSON.stringify(next));
+      } catch {
+        // storage may be read-only in tests/SSR
+      }
+      return next;
+    };
     const raw = localStorage.getItem(CONFIG_KEY);
-    if (raw) return sanitizeConfig(JSON.parse(raw));
+    if (raw) return migrate(sanitizeConfig(JSON.parse(raw)));
     const previous = localStorage.getItem('uncanny-eye:config:v4');
     if (!previous) return null;
     const cfg = sanitizeConfig(JSON.parse(previous));
@@ -184,7 +202,7 @@ export function loadSavedConfig(): EyeConfig | null {
       const { lashLength, lashDensity, lashCurl, eyelinerWeight } = DEFAULT_ANATOMY_PARAMS.masculine;
       Object.assign(m, { lashLength, lashDensity, lashCurl, eyelinerWeight });
     }
-    return cfg;
+    return migrate(cfg);
   } catch {
     return null;
   }

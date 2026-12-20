@@ -23,6 +23,8 @@ interface EyeCanvasProps {
   auto180Hz?: boolean;
   ariaStatus?: string;
   className?: string;
+  /** Render onto a transparent canvas (overlay + agent shell): no backdrop fill. */
+  transparent?: boolean;
 }
 
 /**
@@ -35,7 +37,7 @@ interface EyeCanvasProps {
  * - Optional `auto180Hz` adaptive scale (OFF by default so full clarity is preserved).
  */
 export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function EyeCanvas(
-  { controller, onTelemetry, active = true, useAtlas = true, auto180Hz = false, ariaStatus, className = '' },
+  { controller, onTelemetry, active = true, useAtlas = true, auto180Hz = false, ariaStatus, className = '', transparent = false },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -46,11 +48,13 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
   const activeRef = useRef(active);
   const useAtlasRef = useRef(useAtlas);
   const auto180Ref = useRef(auto180Hz);
+  const transparentRef = useRef(transparent);
 
   telemetryCbRef.current = onTelemetry;
   activeRef.current = active;
   useAtlasRef.current = useAtlas;
   auto180Ref.current = auto180Hz;
+  transparentRef.current = transparent;
 
   useImperativeHandle(ref, () => ({
     get canvas() {
@@ -62,7 +66,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
     const host = hostRef.current;
     const canvas = canvasRef.current;
     if (!host || !canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     const rect = host.getBoundingClientRect();
@@ -71,7 +75,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
     }
 
     const offCanvas = document.createElement('canvas');
-    const offCtx = offCanvas.getContext('2d', { alpha: false });
+    const offCtx = offCanvas.getContext('2d', { alpha: true });
     if (!offCtx) return;
     let offImg: ImageData | null = null;
     let offW = 0;
@@ -89,7 +93,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
     };
 
     const atlasCanvas = document.createElement('canvas');
-    const atlasCtx = atlasCanvas.getContext('2d', { alpha: false });
+    const atlasCtx = atlasCanvas.getContext('2d', { alpha: true });
     let atlasImg: ImageData | null = null;
     let atlasW = 0;
     let atlasH = 0;
@@ -110,7 +114,8 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
     let lastActivity = performance.now();
     let bodyVisible = true;
     const IDLE_AFTER_MS = 1200;
-    const IDLE_FPS = 12;
+    const ACTIVE_FPS = 80;
+    const IDLE_FPS = 30;
     let qualityScale = 1.0;
     let lastModeKey = '';
     const frameWindow: number[] = [];
@@ -176,12 +181,13 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
         nextFrame = 0;
         lastCap = cap;
       }
-      // CPU governor: full refresh while the user/agent is interacting
-      // (cursor moves, typing, emotion/config changes, daemon events); after
-      // a short idle window thin the loop to 30 FPS. Breathing, blinks and
-      // micro-tremor stay smooth, while idle WebView2 CPU drops ~6x.
+      // CPU governor: 80 FPS while the user/agent is active (cursor moves,
+      // typing, emotion/config changes, daemon events); after a short idle
+      // window thin the loop to 30 FPS. Breathing and blinks stay smooth while
+      // idle WebView2 CPU drops significantly.
       const idle = now - lastActivity > IDLE_AFTER_MS;
-      const effectiveCap = cap ? (idle ? Math.min(cap, IDLE_FPS) : cap) : (idle ? IDLE_FPS : 0);
+      const activeCap = cap > 0 ? Math.min(cap, ACTIVE_FPS) : ACTIVE_FPS;
+      const effectiveCap = idle ? Math.min(activeCap, IDLE_FPS) : activeCap;
       if (effectiveCap && now + 0.25 < nextFrame) return;
       nextFrame = effectiveCap
         ? (nextFrame && now - nextFrame < 1000 / effectiveCap ? nextFrame : now) + 1000 / effectiveCap
@@ -253,7 +259,10 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
 
       const vbg = resolveBackdropRGB(cfg.colorMode, cfg.backdrop);
       const halo = BACKDROPS[cfg.backdrop]?.halo;
-      if (!isPixel || cfg.pixelMode !== 'hd') {
+      const transparentFrame = transparentRef.current;
+      if (transparentFrame) {
+        ctx.clearRect(0, 0, w, h);
+      } else if (!isPixel || cfg.pixelMode !== 'hd') {
         ctx.fillStyle = `rgb(${vbg[0]},${vbg[1]},${vbg[2]})`;
         ctx.fillRect(0, 0, w, h);
 
@@ -307,7 +316,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
         let frame = controller.readAsciiFrame();
         repCols = frame.cols;
         repRows = frame.rows;
-        const showBg = cfg.renderMode === 'fullcolor-ascii' || cfg.cellFill !== 'void';
+        const showBg = !transparentFrame && (cfg.renderMode === 'fullcolor-ascii' || cfg.cellFill !== 'void');
 
         if (useAtlasRef.current && !halo) {
           const extraRamp =
@@ -317,7 +326,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
           const atlas = getGlyphAtlas(cellW * dpr, cellH * dpr, extraRamp, fontGen);
           if (atlas && atlasCtx) {
             controller.uploadGlyphAtlas(atlas);
-            const comp = controller.compositeAscii(showBg);
+            const comp = controller.compositeAscii(showBg, transparentFrame);
             if (comp.misses === 0 && comp.w > 0 && comp.h > 0) {
               const img = ensureAtlas(comp.w, comp.h, comp.rgba);
               if (img) {
@@ -394,16 +403,17 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
         const times = [...intervals].sort((a, b) => a - b);
         const p95Ms = sorted[Math.ceil(sorted.length * 0.95) - 1];
         const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
-        const avgInterval = mean(intervals);
         if (auto180Ref.current && sorted.length >= 24 && now - lastAdapt > 1000) {
-          // Target is 180 FPS (5.56 ms). p95 compute alone misses compositor/WebView overhead:
-          // also watch the real rAF interval when the display is high-refresh (not 60 Hz-capped).
-          const intervalOver = avgInterval > 5.95 && avgInterval < 8.5;
-          pressure = p95Ms > 5.55 || intervalOver
-            ? Math.min(0, pressure) - 1
-            : p95Ms < 3.55 && avgInterval < 5.30
-              ? Math.max(0, pressure) + 1
-              : 0;
+          // Adaptive quality now tracks the 80/30 FPS governor budget. rAF
+          // interval is NOT used as pressure here: a 60 Hz display would
+          // otherwise look "over budget" forever and blur the eye.
+          const budget = 1000 / Math.max(1, effectiveCap);
+          pressure =
+            p95Ms > budget * 0.9
+              ? Math.min(0, pressure) - 1
+              : p95Ms < budget * 0.55
+                ? Math.max(0, pressure) + 1
+                : 0;
           if (pressure <= -1 || pressure >= 4) {
             qualityScale = Math.max(0.55, Math.min(1, qualityScale + (pressure < 0 ? -0.05 : 0.025)));
             lastAdapt = now;

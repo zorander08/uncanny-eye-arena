@@ -705,7 +705,7 @@ pub extern "C" fn engine_composite_ascii(ptr: *mut WasmHandle, show_bg: u8) -> u
         return usize::MAX;
     }
     let h = unsafe { &mut *ptr };
-    h.engine.renderer.composite_ascii(show_bg != 0)
+    h.engine.renderer.composite_ascii(show_bg & 1 != 0, show_bg & 2 != 0)
 }
 
 #[no_mangle]

@@ -418,7 +418,7 @@ fn unified_v41_glyph_atlas_composite_and_lazy_ansi() {
     let cps: Vec<u32> = (32u32..127).collect();
     eng.renderer.atlas.set_metadata(6, 12, &cps);
     eng.renderer.atlas.alpha.fill(180);
-    let _misses = eng.renderer.composite_ascii(true);
+    let _misses = eng.renderer.composite_ascii(true, false);
     assert_eq!(eng.renderer.ascii_rgba_w, 240);
     assert_eq!(eng.renderer.ascii_rgba_h, 240);
     assert_eq!(eng.renderer.ascii_rgba.len(), 240 * 240 * 4);

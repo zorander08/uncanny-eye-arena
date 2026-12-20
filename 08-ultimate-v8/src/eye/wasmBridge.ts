@@ -931,8 +931,9 @@ export class EyeController {
     this.lastAtlasKey = atlas.key;
   }
 
-  compositeAscii(showBg: boolean): { misses: number; w: number; h: number; rgba: Uint8ClampedArray<ArrayBuffer> } {
-    const misses = this.w.engine_composite_ascii(this.ptr, showBg ? 1 : 0);
+  compositeAscii(showBg: boolean, transparent = false): { misses: number; w: number; h: number; rgba: Uint8ClampedArray<ArrayBuffer> } {
+    const flags = (showBg ? 1 : 0) | (transparent ? 2 : 0);
+    const misses = this.w.engine_composite_ascii(this.ptr, flags);
     const w = this.w.engine_ascii_rgba_w(this.ptr);
     const h = this.w.engine_ascii_rgba_h(this.ptr);
     const ptr = this.w.engine_ascii_rgba_ptr(this.ptr);

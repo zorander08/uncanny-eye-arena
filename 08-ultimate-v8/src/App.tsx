@@ -291,6 +291,9 @@ export function App() {
           openApi={() => setApiOpen(true)}
           openHelp={() => setHelpOpen(true)}
           openInspector={inspectorOpen ? undefined : () => setInspectorOpen(true)}
+          onBack={() => {
+            window.location.search = '?mode=agent';
+          }}
         />
       )}
       <main className="workspace">

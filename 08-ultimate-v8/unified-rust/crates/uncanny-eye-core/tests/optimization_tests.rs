@@ -47,7 +47,7 @@ fn packed_blend_matches_scalar_and_invalidates_on_atlas_changes() {
     r.has_bg.fill(1);
     for alpha in 0..=255u8 {
         r.atlas.alpha[0] = alpha;
-        assert_eq!(r.composite_ascii(true),0);
+        assert_eq!(r.composite_ascii(true, false),0);
         for c in 0..3 {
             let a = if alpha==255 {256} else {alpha as i32};
             let expected = (r.bg[c] as i32 * (256-a) + r.fg[c] as i32 * a) >> 8;
@@ -56,10 +56,10 @@ fn packed_blend_matches_scalar_and_invalidates_on_atlas_changes() {
         assert_eq!(r.ascii_rgba[3],255);
     }
     r.fg[1] = 177;
-    assert_eq!(r.composite_ascii(true),0);
+    assert_eq!(r.composite_ascii(true, false),0);
     assert_eq!(r.ascii_rgba[1],177);
     r.atlas.set_metadata(1,1,&[66]);
-    assert_eq!(r.composite_ascii(true),200);
-    assert_eq!(r.composite_ascii(true),200);
+    assert_eq!(r.composite_ascii(true, false),200);
+    assert_eq!(r.composite_ascii(true, false),200);
     assert_eq!(&r.ascii_rgba[..3],&r.bg[..3]);
 }
