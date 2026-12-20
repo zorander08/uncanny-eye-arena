@@ -269,14 +269,17 @@ export function AgentShell() {
     setToast(null);
   };
 
-  const aimAtPoint = useCallback((cx: number, cy: number, duration = 0.22) => {
+  const aimAtPoint = useCallback((cx: number, cy: number, duration = 0.22, noticeCursor = false) => {
     const ctrl = ctrlRef.current;
     if (!ctrl) return;
     const r = eyeRef.current?.getBoundingClientRect();
     const ex = r ? r.left + r.width / 2 : window.innerWidth * 0.5;
     const ey = r ? r.top + r.height / 2 : window.innerHeight * 0.5;
-    const nx = Math.max(-1, Math.min(1, (cx - ex) / Math.max(160, window.innerWidth * 0.42)));
-    const ny = Math.max(-1, Math.min(1, (cy - ey) / Math.max(140, window.innerHeight * 0.42)));
+    const nx = Math.max(-1, Math.min(1, (cx - ex) / Math.max(140, window.innerWidth * 0.34)));
+    const ny = Math.max(-1, Math.min(1, (cy - ey) / Math.max(120, window.innerHeight * 0.32)));
+    // Feed the behavior cursor target too, otherwise the gaze falls back to
+    // straight ahead as soon as the short manual look_at expires.
+    if (noticeCursor) ctrl.noticePointer(nx, ny);
     ctrl.setTarget(nx, ny, { duration });
   }, []);
 
@@ -327,11 +330,32 @@ export function AgentShell() {
     [aimAtPoint, stopReading],
   );
 
-  const voice = useVoiceInput({
-    onText: (text) => {
-      setPrompt((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+  const voiceBufRef = useRef('');
+  const voiceTimerRef = useRef(0);
+  const submitRef = useRef<(raw?: string) => void>(() => {});
+
+  const queueVoiceTranscript = useCallback(
+    (text: string, final = true) => {
+      const clean = text.trim();
+      if (!clean) return;
+      voiceBufRef.current = (voiceBufRef.current ? `${voiceBufRef.current} ${clean}` : clean).trim();
+      setPrompt(voiceBufRef.current);
+      if (!final) return;
       promptRef.current?.focus();
+      window.clearTimeout(voiceTimerRef.current);
+      voiceTimerRef.current = window.setTimeout(() => {
+        const full = voiceBufRef.current.trim();
+        voiceBufRef.current = '';
+        if (!full || busyRef.current) return;
+        setPrompt('');
+        submitRef.current(full);
+      }, 750);
     },
+    [],
+  );
+
+  const voice = useVoiceInput({
+    onText: (text, final = true) => queueVoiceTranscript(text, final),
     onStatus: (s) => {
       setMicNote(s);
       setStatus(s);
@@ -375,9 +399,8 @@ export function AgentShell() {
         if (alive) setInitError(err instanceof Error ? err.message : String(err));
       });
 
-    unsubVoice = subscribeVoice((text) => {
-      setPrompt((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
-      promptRef.current?.focus();
+    unsubVoice = subscribeVoice((text, final = true) => {
+      queueVoiceTranscript(text, final);
     });
 
     // Cursor-follow relative to the eye's actual center: global Win32 cursor
@@ -388,7 +411,7 @@ export function AgentShell() {
       cursorRef.current = { x, y };
       window.dispatchEvent(new Event('uncanny-eye-activity'));
       if (busyRef.current || performance.now() < holdUntilRef.current) return;
-      aimAtPoint(x, y, duration);
+      aimAtPoint(x, y, duration, true);
     };
     const onMove = (e: PointerEvent) => followPoint(e.clientX, e.clientY, 0.25);
     window.addEventListener('pointermove', onMove, { passive: true });
@@ -413,6 +436,8 @@ export function AgentShell() {
       unlistenCursor?.();
       stopReading();
       clearTimeout(returnTimer.current);
+      clearTimeout(voiceTimerRef.current);
+      voiceBufRef.current = '';
       unsubVoice?.();
       detachSync?.();
       unsub?.();
@@ -610,7 +635,7 @@ export function AgentShell() {
         if (busyRef.current || activeRef.current !== sid) return;
         const left = holdUntilRef.current - performance.now();
         if (left > 0) returnTimer.current = window.setTimeout(resumeCursor, left + 1);
-        else if (cursorRef.current) aimAtPoint(cursorRef.current.x, cursorRef.current.y);
+        else if (cursorRef.current) aimAtPoint(cursorRef.current.x, cursorRef.current.y, 0.22, true);
       };
       returnTimer.current = window.setTimeout(resumeCursor, 220);
       if (ctrl && !appliedEmotion) {
@@ -623,6 +648,7 @@ export function AgentShell() {
     },
     [activeSession, messages, aimAtPoint, appendMessage, attachments, busy, model, modelInfo.label, prompt, readElement, stopReading],
   );
+  submitRef.current = submit;
 
   const pickFiles = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;

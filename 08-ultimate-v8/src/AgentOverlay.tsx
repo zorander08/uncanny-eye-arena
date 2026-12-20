@@ -62,6 +62,7 @@ export function AgentOverlay() {
         timer = window.setTimeout(follow, remaining + 1);
         return;
       }
+      ctrl.noticePointer(pending[0], pending[1]);
       ctrl.setTarget(...pending, { duration: 0.18 });
       pending = undefined;
     };
@@ -343,7 +344,8 @@ export function AgentOverlay() {
             position: 'relative',
             width: '100%',
             height: '100%',
-            pointerEvents: 'none',
+            pointerEvents: 'auto',
+            cursor: 'pointer',
             filter:
               'brightness(1.45) drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000) drop-shadow(0 0 2px #000) drop-shadow(0 0 5px rgba(0,0,0,0.85))',
           }}

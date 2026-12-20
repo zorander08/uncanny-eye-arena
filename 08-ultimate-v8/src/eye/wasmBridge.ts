@@ -716,7 +716,7 @@ export class EyeController {
     this.w.engine_look_at(this.ptr, yaw, pitch, opts?.duration ?? 2.4, opts?.pin ? 1 : 0);
   }
   setTarget(nx: number, ny: number, opts?: { duration?: number; pin?: boolean }) {
-    this.lookAt(nx * 0.68, ny * 0.44, opts);
+    this.lookAt(nx * 0.84, ny * 0.56, opts);
   }
   clearGaze() {
     this.w.engine_clear_gaze(this.ptr);

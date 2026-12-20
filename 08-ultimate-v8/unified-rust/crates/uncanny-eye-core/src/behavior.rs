@@ -101,8 +101,8 @@ impl BehaviorEngine {
         _rng: &mut Rng,
     ) {
         let moved = h2(yaw - self.cursor_yaw, pitch - self.cursor_pitch);
-        self.cursor_yaw = clamp(yaw, -0.72, 0.72);
-        self.cursor_pitch = clamp(pitch, -0.46, 0.46);
+        self.cursor_yaw = clamp(yaw, -0.86, 0.86);
+        self.cursor_pitch = clamp(pitch, -0.58, 0.58);
         self.cursor_seen = true;
         if moved > 0.012 {
             self.cursor_moved_at = time;
@@ -132,8 +132,8 @@ impl BehaviorEngine {
         pin: bool,
         _rng: &mut Rng,
     ) {
-        self.manual_yaw = clamp(yaw, -0.72, 0.72);
-        self.manual_pitch = clamp(pitch, -0.46, 0.46);
+        self.manual_yaw = clamp(yaw, -0.86, 0.86);
+        self.manual_pitch = clamp(pitch, -0.58, 0.58);
         self.manual_pinned = pin;
         self.manual_until = if pin { f32::INFINITY } else { time + duration };
         self.activity = label;
@@ -416,8 +416,8 @@ impl BehaviorEngine {
             self.activity = "вглядывается вдаль";
         }
 
-        self.target_yaw = clamp(self.target_yaw, -0.70, 0.70);
-        self.target_pitch = clamp(self.target_pitch, -0.44, 0.44);
+        self.target_yaw = clamp(self.target_yaw, -0.84, 0.84);
+        self.target_pitch = clamp(self.target_pitch, -0.56, 0.56);
 
         let long_pause = rng.next_f32() < 0.14 + (1.0 - organicity) * 0.08;
         let base_delay = if long_pause {
