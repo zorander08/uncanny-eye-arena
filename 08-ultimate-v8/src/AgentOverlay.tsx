@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Mic, MicOff, Settings } from 'lucide-react';
 import { EyeCanvas } from './components/EyeCanvas';
 import {
@@ -33,6 +33,7 @@ export function AgentOverlay() {
   const cfgRef = useRef<EyeConfig | null>(null);
   const lastFpsAtRef = useRef(0);
   const agentHoldRef = useRef(0);
+  const dragRef = useRef<{ x: number; y: number } | null>(null);
   const voice = useVoiceInput({ onStatus: (s) => setStatus(s) });
 
   const openStudio = () => {
@@ -43,6 +44,41 @@ export function AgentOverlay() {
       window.open('?mode=agent', '_blank');
     }
   };
+
+  // Drag the overlay widget after a tiny threshold; plain clicks still reach
+  // EyeCanvas (poke/gaze) and buttons keep working.
+  const beginDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as Element | null)?.closest?.('button')) return;
+    dragRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5) return;
+      dragRef.current = null;
+      const t = (window as any).__TAURI__;
+      try {
+        const win = t?.window?.getCurrentWindow?.();
+        if (win?.startDragging) void win.startDragging();
+        else if (t?.core?.invoke) void t.core.invoke('plugin:window|start_dragging', { label: 'overlay' });
+      } catch {
+        // browser preview: dragging is a no-op
+      }
+    };
+    const onUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    return () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+    };
+  }, []);
 
   // Follow the global system cursor (Tauri emits 'cursor-gaze' from Rust).
   useEffect(() => {
@@ -321,6 +357,7 @@ export function AgentOverlay() {
     >
       <div
         data-tauri-drag-region
+        onPointerDown={beginDrag}
         style={{
           position: 'relative',
           width: '100%',
@@ -345,7 +382,7 @@ export function AgentOverlay() {
             width: '100%',
             height: '100%',
             pointerEvents: 'auto',
-            cursor: 'pointer',
+            cursor: 'grab',
             filter:
               'brightness(1.45) drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000) drop-shadow(0 0 2px #000) drop-shadow(0 0 5px rgba(0,0,0,0.85))',
           }}
