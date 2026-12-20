@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -13,7 +14,10 @@ struct ShellState {
 
 impl ShellState {
     fn new() -> Self {
-        Self { click_through: AtomicBool::new(false), overlay_visible: AtomicBool::new(true) }
+        Self {
+            click_through: AtomicBool::new(false),
+            overlay_visible: AtomicBool::new(true),
+        }
     }
 }
 
@@ -81,6 +85,141 @@ fn place_overlay_bottom_right(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
+mod win_cursor {
+    #[repr(C)]
+    pub struct Point {
+        pub x: i32,
+        pub y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn GetCursorPos(lp_point: *mut Point) -> i32;
+    }
+}
+
+#[cfg(windows)]
+fn spawn_cursor_tracker(handle: AppHandle) {
+    use std::thread;
+    use std::time::Duration;
+    thread::spawn(move || {
+        let mut last: (i32, i32) = (i32::MIN, i32::MIN);
+        loop {
+            let mut pt = win_cursor::Point { x: 0, y: 0 };
+            let ok = unsafe { win_cursor::GetCursorPos(&mut pt) } != 0;
+            if ok && (pt.x, pt.y) != last {
+                last = (pt.x, pt.y);
+                if let Some(win) = handle.get_webview_window("overlay") {
+                    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
+                        let w = size.width.max(1) as f64;
+                        let h = size.height.max(1) as f64;
+                        let nx = (((pt.x - pos.x) as f64 / w) * 2.0 - 1.0).clamp(-1.0, 1.0);
+                        let ny = (((pt.y - pos.y) as f64 / h) * 2.0 - 1.0).clamp(-1.0, 1.0);
+                        let _ = handle.emit(
+                            "cursor-gaze",
+                            json!({ "nx": nx, "ny": ny, "x": pt.x, "y": pt.y }),
+                        );
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(16));
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn spawn_cursor_tracker(_handle: AppHandle) {}
+
+fn find_opencode() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("UNCANNY_OPENCODE_BIN") {
+        let pb = PathBuf::from(p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let base = PathBuf::from(appdata).join("rune-opencode.stable").join("cli");
+        if let Ok(rd) = std::fs::read_dir(base) {
+            for entry in rd.flatten() {
+                let p = entry.path().join("opencode-cli.exe");
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let candidates = [
+            PathBuf::from(&local).join("Programs").join("@opencode-aidesktop").join("opencode-cli.exe"),
+            PathBuf::from(&local).join("Programs").join("@opencode-aidesktop").join("opencode-desktop.exe"),
+        ];
+        for p in candidates {
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    for name in ["opencode-cli.exe", "opencode.exe", "opencode"] {
+        if let Ok(out) = std::process::Command::new("where").arg(name).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(line) = text.lines().next() {
+                    let p = PathBuf::from(line.trim());
+                    if p.exists() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_opencode(prompt: &str, session_id: Option<&str>) -> Result<Value, String> {
+    let exe = find_opencode().ok_or_else(|| {
+        "OpenCode CLI не найден. Установите opencode или задайте UNCANNY_OPENCODE_BIN.".to_string()
+    })?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("run").arg("--format").arg("default");
+    if let Some(sid) = session_id {
+        let s = sid.trim();
+        if !s.is_empty() && s != "current" && !s.starts_with("s-") {
+            cmd.arg("--session").arg(s);
+        }
+    }
+    cmd.arg(prompt);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Не удалось запустить OpenCode CLI: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !out.status.success() && stdout.is_empty() {
+        return Err(if stderr.is_empty() {
+            format!("OpenCode CLI завершился с кодом {}", out.status)
+        } else {
+            stderr
+        });
+    }
+    Ok(json!({
+        "output": stdout,
+        "stderr": stderr,
+        "session_id": session_id.unwrap_or("current")
+    }))
+}
+
+#[tauri::command]
+async fn run_agent_prompt(prompt: String, session_id: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || run_opencode(&prompt, session_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn get_shell_state(state: State<ShellState>) -> Value {
     json!({
@@ -123,8 +262,9 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             spawn_daemon_if_present();
+            spawn_cursor_tracker(handle.clone());
 
-            let studio_item = MenuItem::with_id(app, "studio", "Открыть Studio", true, None::<&str>)?;
+            let studio_item = MenuItem::with_id(app, "studio", "Открыть агентскую среду", true, None::<&str>)?;
             let toggle_item = MenuItem::with_id(app, "toggle", "Показать / скрыть глаз", true, None::<&str>)?;
             let click_item = MenuItem::with_id(app, "click", "Сквозные клики (click-through)", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
@@ -135,7 +275,7 @@ fn main() {
             TrayIconBuilder::with_id("uncanny-eye-tray")
                 .icon(icon)
                 .menu(&menu)
-                .tooltip("Uncanny Eye — Agent Overlay")
+                .tooltip("Uncanny Eye - Agent Overlay")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "studio" => show_studio(app),
                     "toggle" => toggle_overlay(app),
@@ -165,7 +305,8 @@ fn main() {
             toggle_click_through,
             open_studio,
             toggle_overlay_cmd,
-            quit_shell
+            quit_shell,
+            run_agent_prompt
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uncanny Eye shell");

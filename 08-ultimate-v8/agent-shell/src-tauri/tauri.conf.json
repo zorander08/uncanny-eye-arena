@@ -32,8 +32,8 @@
       },
       {
         "label": "dashboard",
-        "title": "Uncanny Eye — Studio",
-        "url": "index.html",
+        "title": "Uncanny Eye - OpenCode Agent",
+        "url": "index.html?mode=agent",
         "width": 1360,
         "height": 880,
         "minWidth": 900,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Mic, MicOff, Settings } from 'lucide-react';
 import { EyeCanvas } from './components/EyeCanvas';
 import {
   EyeController,
@@ -10,6 +11,8 @@ import {
   type EyeConfig,
   type RenderModeId,
 } from './eye';
+import { createSyncBridge } from './eye/sync';
+import { useVoiceInput } from './eye/voice';
 
 /**
  * AgentOverlay — transparent always-on-top eye surface.
@@ -29,6 +32,51 @@ export function AgentOverlay() {
   const ctrlRef = useRef<EyeController | null>(null);
   const cfgRef = useRef<EyeConfig | null>(null);
   const lastFpsAtRef = useRef(0);
+  const voice = useVoiceInput({ onStatus: (s) => setStatus(s) });
+
+  const openStudio = () => {
+    const t = (window as any).__TAURI__;
+    if (t?.core?.invoke) {
+      void t.core.invoke('open_studio').catch(() => {});
+    } else {
+      window.open('?mode=agent', '_blank');
+    }
+  };
+
+  // Follow the global system cursor (Tauri emits 'cursor-gaze' from Rust).
+  useEffect(() => {
+    const ctrl = controller;
+    if (!ctrl) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    const t = (window as any).__TAURI__;
+    if (t?.event?.listen) {
+      t.event
+        .listen('cursor-gaze', (ev: any) => {
+          const p = ev?.payload;
+          if (typeof p?.nx === 'number' && typeof p?.ny === 'number') {
+            ctrl.setTarget(p.nx, p.ny, { duration: 0.18 });
+          }
+        })
+        .then((fn: any) => {
+          if (alive) unlisten = fn;
+          else fn?.();
+        })
+        .catch(() => {});
+    }
+    const onMove = (e: PointerEvent) => {
+      if (t?.event?.listen) return;
+      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+      ctrl.setTarget(nx, ny, { duration: 0.18 });
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    return () => {
+      alive = false;
+      unlisten?.();
+      window.removeEventListener('pointermove', onMove);
+    };
+  }, [controller]);
 
   // Transparency: Studio CSS paints a dark canvas by default.
   useEffect(() => {
@@ -53,6 +101,7 @@ export function AgentOverlay() {
   useEffect(() => {
     let alive = true;
     let unsub: (() => void) | null = null;
+    let detachSync: (() => void) | null = null;
     let source: EventSource | null = null;
     const saved = loadSavedConfig();
     EyeController.create(saved ?? undefined)
@@ -72,6 +121,7 @@ export function AgentOverlay() {
         unsub = ctrl.subscribe((ev) => {
           if (ev.type === 'config') cfgRef.current = ev.config;
         });
+        detachSync = createSyncBridge(ctrl);
 
         const params = new URLSearchParams(location.search);
         const port = params.get('port') || '47822';
@@ -210,6 +260,7 @@ export function AgentOverlay() {
       alive = false;
       source?.close();
       unsub?.();
+      detachSync?.();
       ctrlRef.current?.dispose();
       ctrlRef.current = null;
     };
@@ -229,7 +280,6 @@ export function AgentOverlay() {
   return (
     <div
       aria-label="UNCANNY EYE overlay"
-      data-tauri-drag-region
       style={{
         position: 'fixed',
         inset: 0,
@@ -269,6 +319,60 @@ export function AgentOverlay() {
         />
       </div>
       <div
+        style={{
+          position: 'absolute',
+          right: 16,
+          bottom: 52,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}
+      >
+        <button
+          type="button"
+          title="Настройки глаза"
+          aria-label="Настройки глаза"
+          onClick={openStudio}
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: '50%',
+            display: 'grid',
+            placeItems: 'center',
+            color: '#c6d4ee',
+            background: 'rgba(16,20,28,0.86)',
+            border: '1px solid rgba(255,255,255,0.14)',
+            boxShadow: '0 6px 18px rgba(0,0,0,0.42)',
+            cursor: 'pointer',
+          }}
+        >
+          <Settings size={17} />
+        </button>
+        <button
+          type="button"
+          title={voice.state === 'listening' ? 'Выключить микрофон' : 'Голосовой ввод'}
+          aria-label={voice.state === 'listening' ? 'Выключить микрофон' : 'Голосовой ввод'}
+          aria-pressed={voice.state === 'listening'}
+          onClick={() => {
+            void voice.start();
+          }}
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: '50%',
+            display: 'grid',
+            placeItems: 'center',
+            color: voice.state === 'listening' ? '#0b1410' : '#c6d4ee',
+            background: voice.state === 'listening' ? '#34d399' : 'rgba(16,20,28,0.86)',
+            border: '1px solid rgba(255,255,255,0.14)',
+            boxShadow: '0 6px 18px rgba(0,0,0,0.42)',
+            cursor: 'pointer',
+          }}
+        >
+          {voice.state === 'listening' ? <MicOff size={17} /> : <Mic size={17} />}
+        </button>
+      </div>
+      <div
         aria-live="polite"
         style={{
           position: 'absolute',
@@ -293,6 +397,7 @@ export function AgentOverlay() {
       >
         <span style={{ width: 6, height: 6, borderRadius: '50%', background: connected ? '#34D399' : '#FBBF24' }} />
         <span>{status}</span>
+        {voice.interim && <span style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{voice.interim}</span>}
         {fps.hz > 0 && (
           <span style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontVariantNumeric: 'tabular-nums', color: fps.hz >= 175 ? '#34D399' : fps.hz >= 115 ? '#9AA3B2' : '#FBBF24' }}>
             {fps.hz} Hz{fps.ms > 0 ? ` · ${fps.ms} ms` : ''}

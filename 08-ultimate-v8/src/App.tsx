@@ -16,6 +16,7 @@ import {
   type InspectorTab,
   type LogEntry,
 } from './eye';
+import { createSyncBridge } from './eye/sync';
 
 function downloadBlob(content: BlobPart, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -87,6 +88,7 @@ export function App() {
     let alive = true;
     let instance: EyeController | null = null;
     let detachBridge: (() => void) | null = null;
+    let detachSync: (() => void) | null = null;
     let unsub: (() => void) | null = null;
 
     const saved = loadSavedConfig();
@@ -117,6 +119,7 @@ export function App() {
           else setLogs(ev.logs);
         });
         detachBridge = ctrl.attachAgentBridge();
+        detachSync = createSyncBridge(ctrl);
         if (ctrl.apiClient.enabled) {
           void ctrl.syncFromServer();
         }
@@ -130,6 +133,7 @@ export function App() {
       alive = false;
       unsub?.();
       detachBridge?.();
+      detachSync?.();
       instance?.dispose();
     };
   }, []);
