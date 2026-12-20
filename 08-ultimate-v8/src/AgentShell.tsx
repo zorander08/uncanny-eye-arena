@@ -1,13 +1,12 @@
 import {
   ChevronDown,
-  Code2,
-  Eye,
+  PanelsTopLeft, PanelLeft, Maximize, Minimize, Heart, Orbit, AudioLines, SlidersHorizontal,
   MessageSquare,
   Mic,
   MicOff,
   Paperclip,
   Plus,
-  Send,
+  ArrowUp,
   Settings,
   Sparkles,
   X,
@@ -57,7 +56,7 @@ const AGENT_MODELS: AgentModel[] = [
   { id: 'ollama', label: 'Ollama', hint: 'локальная модель · 127.0.0.1:11434' },
   { id: 'gemini', label: 'Google AI Studio', hint: 'Gemini · ключ GEMINI_API_KEY' },
   { id: 'openai', label: 'ChatGPT', hint: 'OpenAI · ключ OPENAI_API_KEY' },
-  { id: 'local-router', label: 'OmniRoute · local', hint: '127.0.0.1:20128 · auto/best-fast' },
+  { id: 'local-router', label: 'OmniRoute', hint: 'localhost:20128 · auto/best-fast' },
 ];
 
 type AgentWorkspace = {
@@ -78,13 +77,13 @@ function loadWorkspace(): AgentWorkspace {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<AgentWorkspace>;
     if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length === 0) return fallback;
-    const sessions = parsed.sessions.filter((s): s is AgentSession => !!s && typeof s.id === 'string');
+    const sessions = parsed.sessions.filter((s): s is AgentSession => !!s && typeof s.id === 'string' && typeof s.title === 'string');
     if (!sessions.length) return fallback;
     const history: Record<string, ChatMessage[]> = {};
     for (const s of sessions) {
       const list = parsed.history?.[s.id];
       history[s.id] = Array.isArray(list)
-        ? list.filter((m): m is ChatMessage => !!m && typeof m.text === 'string' && typeof m.role === 'string')
+        ? list.filter((m): m is ChatMessage => !!m && typeof m.text === 'string' && typeof m.id === 'string' && ['assistant','user','system'].includes(m.role))
         : [];
     }
     const active = typeof parsed.active === 'string' && sessions.some((s) => s.id === parsed.active)
@@ -107,9 +106,9 @@ function loadModel(): string {
 }
 
 const QUICK_PROMPTS = [
-  'Покажи спокойствие и посмотри на курсор',
-  'Покажи благоговение и расскажи, что ты видишь',
-  'Покажи восторг и плавно переведи взгляд вверх',
+  { icon: Orbit, label: 'Спокойствие', text: 'Покажи спокойствие и посмотри на курсор' },
+  { icon: Sparkles, label: 'Восторг', text: 'Покажи восторг и плавно переведи взгляд вверх' },
+  { icon: Heart, label: 'Любовь', text: 'Покажи любовь' },
 ];
 
 function uid() {
@@ -213,7 +212,7 @@ const EMOTION_LABEL: Partial<Record<EmotionId, string>> = {
 };
 
 function emotionLabel(id: EmotionId) {
-  return EMOTION_LABEL[id] ?? id;
+  return EMOTION_LABEL[id] ?? EMOTION_LIST.find(e => e.id === id)?.label ?? id;
 }
 
 export function AgentShell() {
@@ -221,18 +220,28 @@ export function AgentShell() {
   const [config, setConfig] = useState<EyeConfig | null>(null);
   const [telemetry, setTelemetry] = useState<EyeTelemetry | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
-  const [docked, setDocked] = useState(false);
+  const [workspace] = useState(loadWorkspace);
+  const [compact, setCompact] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const native = typeof (window as any).__TAURI__?.core?.invoke === 'function';
   const [settingsOpen, setSettingsOpen] = useState(false);
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const previous = document.activeElement;
+    document.querySelector<HTMLButtonElement>('.agent-settings-head button')?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, [settingsOpen]);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('look');
-  const [sessions, setSessions] = useState<AgentSession[]>(() => loadWorkspace().sessions);
-  const [activeSession, setActiveSession] = useState<string>(() => loadWorkspace().active);
-  const [history, setHistory] = useState<Record<string, ChatMessage[]>>(() => loadWorkspace().history);
+  const [sessions, setSessions] = useState<AgentSession[]>(() => workspace.sessions);
+  const [activeSession, setActiveSession] = useState<string>(() => workspace.active);
+  const [history, setHistory] = useState<Record<string, ChatMessage[]>>(() => workspace.history);
   const [model, setModel] = useState<string>(loadModel);
   const [modelOpen, setModelOpen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('Встроенный агент готов');
+  const [status, setStatus] = useState(native ? 'Агент готов' : 'Локальный режим');
   const [micNote, setMicNote] = useState('');
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const chatRef = useRef<HTMLDivElement>(null);
@@ -245,6 +254,20 @@ export function AgentShell() {
   const holdUntilRef = useRef(0);
   const readTimerRef = useRef<number | null>(null);
   const messages = history[activeSession] ?? [];
+  const activeRef = useRef(activeSession);
+  const readDelay = useRef(0);
+  const returnTimer = useRef(0);
+  const [pendingSession, setPendingSession] = useState('');
+  const selectSession = (id: string) => {
+    activeRef.current = id;
+    setActiveSession(id);
+    setExpanded(false);
+    setSettingsOpen(false);
+    setMobileMenu(false);
+    stopReading();
+    holdUntilRef.current = 0;
+    setToast(null);
+  };
 
   const aimAtPoint = useCallback((cx: number, cy: number, duration = 0.22) => {
     const ctrl = ctrlRef.current;
@@ -258,6 +281,7 @@ export function AgentShell() {
   }, []);
 
   const stopReading = useCallback(() => {
+    clearTimeout(readDelay.current);
     if (readTimerRef.current !== null) {
       window.clearInterval(readTimerRef.current);
       readTimerRef.current = null;
@@ -266,7 +290,7 @@ export function AgentShell() {
 
   const lookAtElement = useCallback(
     (el: Element | null, holdMs = 850) => {
-      if (!el || busyRef.current) return;
+      if (!el || busyRef.current || performance.now() < holdUntilRef.current) return;
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       holdUntilRef.current = performance.now() + holdMs;
@@ -279,23 +303,21 @@ export function AgentShell() {
     (el: HTMLElement | null, durationMs = 2300) => {
       stopReading();
       if (!el) return;
+      const range = document.createRange();
+      range.selectNodeContents(el);
       const started = performance.now();
       holdUntilRef.current = started + durationMs + 350;
       const tick = () => {
         const now = performance.now();
         const p = Math.min(1, (now - started) / durationMs);
-        const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          // Text-crawler style: sweep left→right down the answer text.
-          const lines = Math.max(2, Math.min(14, Math.round(r.height / 26)));
-          const local = p * lines;
-          const line = Math.min(lines - 1, Math.floor(local));
-          const frac = local - line;
-          aimAtPoint(
-            r.left + 18 + Math.max(0, r.width - 36) * frac,
-            r.top + ((line + 0.5) / lines) * r.height,
-            0.11,
-          );
+        const bounds = chatRef.current?.getBoundingClientRect();
+        const lines = Array.from(range.getClientRects()).filter(r =>
+          r.width && bounds && r.top >= bounds.top && r.bottom <= bounds.bottom);
+        if (lines.length) {
+          const offset = p * lines.length;
+          const i = Math.min(lines.length - 1, Math.floor(offset));
+          const line = lines[i];
+          aimAtPoint(line.left + line.width * (offset - i), line.top + line.height / 2, 0.11);
         }
         if (p >= 1) stopReading();
       };
@@ -340,7 +362,7 @@ export function AgentShell() {
             intensity: 0.78,
           });
         }
-        applyPhosphorDefaults(ctrl);
+        if (!saved) applyPhosphorDefaults(ctrl);
         ctrl.skipBoot();
         ctrlRef.current = ctrl;
         setController(ctrl);
@@ -365,6 +387,7 @@ export function AgentShell() {
     // temporarily take priority; afterwards the eye returns to the cursor.
     const followPoint = (x: number, y: number, duration = 0.22) => {
       cursorRef.current = { x, y };
+      window.dispatchEvent(new Event('uncanny-eye-activity'));
       if (busyRef.current || performance.now() < holdUntilRef.current) return;
       aimAtPoint(x, y, duration);
     };
@@ -389,7 +412,8 @@ export function AgentShell() {
       alive = false;
       window.removeEventListener('pointermove', onMove);
       unlistenCursor?.();
-      if (readTimerRef.current !== null) window.clearInterval(readTimerRef.current);
+      stopReading();
+      clearTimeout(returnTimer.current);
       unsubVoice?.();
       detachSync?.();
       unsub?.();
@@ -413,7 +437,7 @@ export function AgentShell() {
     try {
       localStorage.setItem(AGENT_STORE_KEY, JSON.stringify({ sessions, active: activeSession, history }));
     } catch {
-      /* storage disabled: keep in memory */
+      setStatus('История только в памяти');
     }
   }, [sessions, activeSession, history]);
 
@@ -441,10 +465,9 @@ export function AgentShell() {
     const s: AgentSession = { id, title: 'Новая сессия', updated: Date.now() };
     setSessions((prev) => [s, ...prev]);
     setHistory((prev) => ({ ...prev, [id]: [] }));
-    setActiveSession(id);
+    selectSession(id);
     setPrompt('');
     setAttachments([]);
-    setDocked(false);
     stopReading();
     holdUntilRef.current = 0;
     setToast(null);
@@ -466,6 +489,9 @@ export function AgentShell() {
       } else if (e.key === 'Escape') {
         setModelOpen(false);
         setSettingsOpen(false);
+        setExpanded(false);
+        setMobileMenu(false);
+        setToast(null);
       }
     };
     const onDown = (e: PointerEvent) => {
@@ -483,7 +509,7 @@ export function AgentShell() {
   const submit = useCallback(
     async (raw?: string) => {
       const typed = (raw ?? prompt).trim();
-      if (!typed || busy) return;
+      if (!typed || busyRef.current) return;
       const sid = activeSession;
       const attached = attachments;
       const suffix = attached.length ? `\n\n[Вложения: ${attached.map((a) => a.name).join(', ')}]` : '';
@@ -500,8 +526,9 @@ export function AgentShell() {
       stopReading();
       setToast(null);
       setBusy(true);
-      setDocked(true);
-      setStatus(`${modelInfo.label} работает...`);
+      setPendingSession(sid);
+      clearTimeout(returnTimer.current);
+      setStatus(native ? `${modelInfo.label} работает…` : 'Локальный ответ…');
       setSessions((prev) =>
         prev.map((s) =>
           s.id === sid
@@ -513,76 +540,89 @@ export function AgentShell() {
       ctrl?.setEmotion('focus', { intensity: 0.86 });
       let reply = '';
       let appliedEmotion = false;
+      let gazeCommand = false;
       try {
         const invoke = (window as any).__TAURI__?.core?.invoke;
         if (typeof invoke === 'function') {
           const result = await invoke('run_agent_prompt', {
             prompt: backendInput,
             sessionId: sid,
+            history: model === 'local-router' ? messages.slice(-16).map(({role,text}) => ({role,text:text.slice(0,6000)})) : [],
             model,
           });
           if (typeof result === 'string') reply = result;
           else if (result && typeof result.output === 'string') {
             reply = result.output;
-            if (ctrl && typeof result.emotion === 'string') {
-              ctrl.setEmotion(result.emotion as EmotionId, {
-                intensity: Number(result.intensity ?? 0.86),
-              });
-              appliedEmotion = true;
-            }
-            if (result.action === 'open_settings') setSettingsOpen(true);
-            if (result.action === 'close_settings') setSettingsOpen(false);
-            if (ctrl && typeof result.action === 'string') {
-              const act = result.action;
-              const gaze: Record<string, [number, number]> = {
-                look_left: [-0.85, 0],
-                look_right: [0.85, 0],
-                look_up: [0, -0.85],
-                look_down: [0, 0.85],
-              };
-              if (gaze[act]) {
-                holdUntilRef.current = performance.now() + 2600;
-                ctrl.setTarget(gaze[act][0], gaze[act][1], { duration: 0.32 });
-              } else if (act === 'follow_cursor') {
-                holdUntilRef.current = 0;
-                if (cursorRef.current) aimAtPoint(cursorRef.current.x, cursorRef.current.y, 0.25);
-              } else if (act === 'blink') {
-                ctrl.blink({});
+            if (activeRef.current === sid) {
+              if (ctrl && typeof result.emotion === 'string') {
+                ctrl.setEmotion(result.emotion as EmotionId, {
+                  intensity: Number(result.intensity ?? 0.86),
+                });
+                appliedEmotion = true;
+              }
+              if (result.action === 'open_settings') setSettingsOpen(true);
+              if (result.action === 'close_settings') setSettingsOpen(false);
+              if (ctrl && typeof result.action === 'string') {
+                const act = result.action;
+                const gaze: Record<string, [number, number]> = {
+                  look_left: [-0.85, 0],
+                  look_right: [0.85, 0],
+                  look_up: [0, -0.85],
+                  look_down: [0, 0.85],
+                };
+                gazeCommand = !!gaze[act] || act === 'follow_cursor';
+                if (gaze[act]) {
+                  holdUntilRef.current = performance.now() + 2600;
+                  ctrl.setTarget(gaze[act][0], gaze[act][1], { duration: 0.32 });
+                } else if (act === 'follow_cursor') {
+                  holdUntilRef.current = 0;
+                  if (cursorRef.current) aimAtPoint(cursorRef.current.x, cursorRef.current.y, 0.25);
+                } else if (act === 'blink') {
+                  ctrl.blink({});
+                }
               }
             }
           }
         }
-      } catch (err) {
-        const note = err instanceof Error ? err.message : String(err);
-        reply = ctrl ? localAgentReply(typed, ctrl) : `Не удалось получить ответ: ${note}`;
+      } catch {
+        reply = 'Ошибка связи с оболочкой. Повторите запрос.';
         appliedEmotion = true;
       }
       if (!reply) {
-        reply = ctrl ? localAgentReply(typed, ctrl) : 'Готово.';
+        reply = ctrl && activeRef.current === sid ? localAgentReply(typed, ctrl) : 'Нет ответа от агента.';
         appliedEmotion = true;
       }
       const assistantId = uid();
       appendMessage(sid, { id: assistantId, role: 'assistant', text: reply });
       busyRef.current = false;
       setBusy(false);
-      setStatus('Готов к работе');
+      setPendingSession('');
+      setStatus(native ? 'Агент готов' : 'Локальный режим');
+      if (activeRef.current !== sid) return;
       setToast({ id: Date.now(), text: reply.replace(/\s+/g, ' ').trim().slice(0, 220) });
-      holdUntilRef.current = performance.now() + 2700;
-      window.setTimeout(() => {
-        const bubble = document.querySelector(
-          `[data-msg-id="${assistantId}"] .agent-bubble`,
-        ) as HTMLElement | null;
-        readElement(bubble, 2300);
-      }, 60);
+      if (!gazeCommand) {
+        holdUntilRef.current = performance.now() + 200;
+        readDelay.current = window.setTimeout(() => {
+          const bubble = chatRef.current?.querySelector<HTMLElement>(`[data-msg-id="${assistantId}"] .agent-bubble`);
+          readElement(bubble ?? null, Math.min(6500, 1400 + reply.length * 12));
+        }, 60);
+      }
+      const resumeCursor = () => {
+        if (busyRef.current || activeRef.current !== sid) return;
+        const left = holdUntilRef.current - performance.now();
+        if (left > 0) returnTimer.current = window.setTimeout(resumeCursor, left + 1);
+        else if (cursorRef.current) aimAtPoint(cursorRef.current.x, cursorRef.current.y);
+      };
+      returnTimer.current = window.setTimeout(resumeCursor, 220);
       if (ctrl && !appliedEmotion) {
         const p = typed.toLowerCase();
         if (!/(злост|гнев|ярост|rage|восторг|благогов|awe|любов|симпат|love|страх|fear|любопыт|curios|подозр|suspicion|спокой|neutral|фокус|focus|сон|sleep)/.test(p)) {
           ctrl.setEmotion('curiosity', { intensity: 0.72 });
         }
       }
-      window.setTimeout(() => promptRef.current?.focus(), 30);
+
     },
-    [activeSession, aimAtPoint, appendMessage, attachments, busy, model, modelInfo.label, prompt, readElement, stopReading],
+    [activeSession, messages, aimAtPoint, appendMessage, attachments, busy, model, modelInfo.label, prompt, readElement, stopReading],
   );
 
   const pickFiles = useCallback(async (files: FileList | null) => {
@@ -677,36 +717,34 @@ export function AgentShell() {
   }
 
   return (
-    <div className="agent-shell">
+    <div className={`agent-shell ${compact ? 'compact' : ''} ${mobileMenu ? 'menu-open' : ''} ${expanded ? 'expanded' : ''}`}>
+      {mobileMenu && <button className="menu-shade" aria-label="Закрыть меню" onClick={() => setMobileMenu(false)} />}
       <aside className="agent-sidebar" aria-label="Сессии агента">
         <div className="agent-brand">
-          <span className="agent-brand-mark" aria-hidden="true">
-            <Eye size={18} />
-          </span>
-          <div>
-            <strong>UNCANNY EYE</strong>
-            <small>local agent / standalone</small>
-          </div>
+          <svg width="36" height="32" viewBox="0 0 40 32" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+            <path d="M2 16Q20 -8 38 16Q20 40 2 16Z"/><circle cx="20" cy="16" r="8"/><circle cx="20" cy="16" r="3.5" stroke="none" fill="currentColor"/><path d="M13 3Q20 0 27 3M13 29Q20 32 27 29"/>
+          </svg>
+          <strong>UNCANNY EYE</strong>
         </div>
         <button className="agent-new" type="button" onClick={newSession}>
           <Plus size={16} />
           Новая сессия
           <kbd>Ctrl N</kbd>
         </button>
-        <div className="agent-side-label">Sessions</div>
+        <div className="agent-side-label">Сессии</div>
         <nav className="agent-sessions" aria-label="Список сессий">
           {sessions.map((s) => (
             <button
               key={s.id}
+              aria-current={s.id === activeSession ? "page" : undefined}
               type="button"
               className={s.id === activeSession ? 'is-active' : ''}
               onClick={() => {
-                if (s.id === activeSession) return;
-                setActiveSession(s.id);
+                if (s.id === activeSession) { setMobileMenu(false); return; }
+                selectSession(s.id);
                 setPrompt('');
                 setAttachments([]);
                 setModelOpen(false);
-                setDocked((history[s.id]?.length ?? 0) > 0);
               }}
               title={s.title}
             >
@@ -718,10 +756,10 @@ export function AgentShell() {
         <div className="agent-side-bottom">
           <div className="agent-connection">
             <span className="dot" />
-            <span>uncanny-core · rust</span>
+            <span>Rust / WASM</span>
           </div>
-          <button type="button" className="agent-side-action" onClick={() => setSettingsOpen((v) => !v)}>
-            <Settings size={15} />
+          <button type="button" className="agent-side-action" onClick={() => {setSettingsOpen(v => !v); setMobileMenu(false);}}>
+            <Settings size={18} />
             Настройки глаза
           </button>
           <button
@@ -731,7 +769,7 @@ export function AgentShell() {
               window.location.search = '?mode=studio';
             }}
           >
-            <Code2 size={15} />
+            <PanelsTopLeft size={18} />
             Открыть Studio
           </button>
         </div>
@@ -740,26 +778,21 @@ export function AgentShell() {
       <main className={`agent-main ${messages.length > 0 ? 'is-split' : ''}`}>
         <header className="agent-topbar">
           <div className="agent-title">
-            <span className="agent-path">~/uncanny-eye</span>
-            <span className="agent-path-sep" aria-hidden="true">/</span>
+            <button className="agent-icon-btn" aria-label="Меню сессий" onClick={() => {
+              if (window.matchMedia('(max-width: 860px)').matches) setMobileMenu(v => !v);
+              else setCompact(v => !v);
+            }}><PanelLeft size={19}/></button>
             <span className="agent-session-title">{activeTitle}</span>
-            <span className="agent-badge">
-              <Sparkles size={12} /> uncanny-agent
-            </span>
           </div>
           <div className="agent-top-actions">
-            <span className={`agent-status ${busy ? 'is-busy' : ''}`}>{status}</span>
+            <span role="status" className={`agent-status ${busy ? 'is-busy' : ''}`}>{status}</span>
+            <button className="agent-icon-btn" title="Настройки глаза" aria-label="Настройки глаза" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(v => !v)}><SlidersHorizontal size={18}/></button>
+            <button className="agent-icon-btn" title="Развернуть глаз" aria-label="Развернуть глаз" aria-pressed={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? <Minimize size={18}/> : <Maximize size={18}/>}</button>
           </div>
         </header>
 
         <section className="agent-chat" aria-live="polite" ref={chatRef}>
-          {messages.length === 0 ? (
-            <div className="agent-empty">
-              <span className="agent-kicker">UNCANNY EYE / TERMINAL AGENT</span>
-              <h1>Терминальный агент с живым глазом</h1>
-              <p>ASCII-глаз следит за курсором и реагирует на каждое действие. Отправь первое сообщение — диалог останется слева, а глаз займёт правую сторону и будет читать ответы.</p>
-            </div>
-          ) : (
+          {messages.length > 0 && (
             messages.map((m) => (
               <article key={m.id} data-msg-id={m.id} className={`agent-msg is-${m.role}`}>
                 <div className="agent-avatar">{m.role === 'user' ? 'you' : 'eye'}</div>
@@ -771,7 +804,7 @@ export function AgentShell() {
               </article>
             ))
           )}
-          {busy && (
+          {busy && activeSession === pendingSession && (
             <div className="agent-thinking" role="status">
               <span />
               <span />
@@ -783,8 +816,7 @@ export function AgentShell() {
 
         <div
           ref={eyeRef}
-          className={`agent-eye-cloud ${docked ? 'is-docked' : ''}`}
-          data-docked={docked ? '1' : '0'}
+          className="agent-eye-cloud"
           style={{ '--eye-zoom': String(Math.min(2, Math.max(0.6, config?.zoom ?? 1))) } as CSSProperties}
         >
           <div className="agent-eye-disc">
@@ -801,35 +833,11 @@ export function AgentShell() {
               />
             ) : null}
           </div>
-          <div className="agent-eye-actions">
-            <button
-              type="button"
-              className={`agent-round-btn ${voice.state === 'listening' ? 'is-live' : ''}`}
-              title={voice.state === 'listening' ? 'Выключить микрофон' : 'Голосовой ввод'}
-              aria-label={voice.state === 'listening' ? 'Выключить микрофон' : 'Голосовой ввод'}
-              aria-pressed={voice.state === 'listening'}
-              onClick={() => {
-                void voice.start();
-              }}
-            >
-              {voice.state === 'listening' ? <MicOff size={16} /> : <Mic size={16} />}
-            </button>
-            <button
-              type="button"
-              className="agent-round-btn"
-              title="Настройки глаза"
-              aria-label="Настройки глаза"
-              aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen((v) => !v)}
-            >
-              <Settings size={16} />
-            </button>
+          <div className="agent-eye-fps">
+            <AudioLines size={17}/><strong>{emotionLabel(config?.emotion ?? 'neutral')}</strong>
+            <span>{config?.renderMode ?? 'ascii'}</span>
+            <span>{Math.round(telemetry?.fps || 0)} FPS</span>
           </div>
-          {telemetry && (
-            <span className="agent-eye-fps">
-              {config?.renderMode ?? 'ascii'} · {Math.round(telemetry.fps || 0)} Hz
-            </span>
-          )}
           {(voice.interim || micNote) && (
             <span className="agent-voice-note" aria-live="polite">
               {voice.interim || micNote}
@@ -838,7 +846,7 @@ export function AgentShell() {
         </div>
 
         {toast && (
-          <div className="agent-eye-toast" role="status" aria-live="polite">
+          <div className="agent-eye-toast" aria-label="Краткий ответ">
             <span className="agent-eye-toast-mark" aria-hidden="true">eye</span>
             <span className="agent-eye-toast-text">{toast.text}</span>
             <button
@@ -854,9 +862,9 @@ export function AgentShell() {
         <footer className="agent-composer-wrap">
           {messages.length === 0 && (
             <div className="agent-suggestions" aria-label="Быстрые запросы">
-              {QUICK_PROMPTS.map((q) => (
-                <button key={q} type="button" onClick={() => void submit(q)}>
-                  {q}
+              {QUICK_PROMPTS.map(({icon:Icon,text,label}) => (
+                <button key={label} type="button" title={text} onClick={() => void submit(text)}>
+                  <Icon size={16}/>{label}
                 </button>
               ))}
             </div>
@@ -906,12 +914,12 @@ export function AgentShell() {
               }}
               onFocus={() => lookAtElement(promptRef.current, 650)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void submit();
                 }
               }}
-              placeholder="Напиши агенту или скажи голосом…"
+              placeholder="Напишите сообщение…"
               rows={2}
               aria-label="Сообщение агенту"
             />
@@ -941,12 +949,12 @@ export function AgentShell() {
                   <button
                     type="button"
                     className="agent-model"
-                    title={modelInfo.hint}
+                    title={native ? modelInfo.hint : 'В браузере отвечает встроенный агент. Для внешних моделей запустите Tauri.'}
                     aria-haspopup="listbox"
                     aria-expanded={modelOpen}
                     onClick={() => setModelOpen((v) => !v)}
                   >
-                    <span className="dot" />
+                    <AudioLines size={16}/>
                     {modelInfo.label}
                     <ChevronDown size={13} />
                   </button>
@@ -962,7 +970,8 @@ export function AgentShell() {
                           onClick={() => {
                             setModel(m.id);
                             setModelOpen(false);
-                            setStatus(`Модель: ${m.label}`);
+                            setStatus(native ? `Модель: ${m.label}` : 'Локальный режим');
+                            if (!native && m.id !== 'builtin') setToast({id: Date.now(), text: 'Внешние модели доступны в Tauri. В браузере отвечает встроенный агент.'});
                           }}
                         >
                           <strong>{m.label}</strong>
@@ -974,7 +983,7 @@ export function AgentShell() {
                 </div>
               </div>
               <button type="submit" className="agent-send" disabled={!prompt.trim() || busy} aria-label="Отправить">
-                <Send size={16} />
+                <ArrowUp size={21} />
               </button>
             </div>
           </form>
@@ -991,7 +1000,7 @@ export function AgentShell() {
           <aside className="agent-settings" aria-label="Настройки глаза">
             <div className="agent-settings-head">
               <div>
-                <strong>SETTINGS / EYE</strong>
+                <strong>Настройки глаза</strong>
                 <small>{config.anatomy} · {config.renderMode} · {config.colorMode}</small>
               </div>
               <button

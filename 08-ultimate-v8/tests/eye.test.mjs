@@ -129,10 +129,14 @@ test('Controller: all pupil shapes survive validation, frame views invalidate on
   const { createServer } = await import('vite');
   const server = await createServer({configFile:false,server:{middlewareMode:true, hmr:false},optimizeDeps:{noDiscovery:true}});
   try {
-    const {EyeController,PUPIL_INDEX,IRIS_LIST,EMOTION_LIST,BUILTIN_PRESETS} = await server.ssrLoadModule('/src/eye/index.ts');
+    const {EyeController,PUPIL_INDEX,IRIS_LIST,EMOTION_LIST,BUILTIN_PRESETS,SKIN_LIST,ORGANISM_LIST} = await server.ssrLoadModule('/src/eye/index.ts');
     const wasm = new WebAssembly.Instance(new WebAssembly.Module(wasmBuf)).exports;
     const ctrl = new EyeController(wasm);
     try {
+      assert.equal(Object.keys(PUPIL_INDEX).length,8);
+      assert.equal(SKIN_LIST.length,15);
+      assert.equal(ORGANISM_LIST.length,6);
+      assert.equal(IRIS_LIST.length,27);
       assert.equal(PUPIL_INDEX.expressive,7);
       assert.equal(IRIS_LIST[26].id,'celestial-jade');
       assert.equal(EMOTION_LIST.length,15);
@@ -318,4 +322,46 @@ test('V8: validated motion round trip, WASM stagger and live changes',async()=>{
  c.executeCommand('emotion love 73');assert.ok(Math.abs(c.getConfig().intensity-.73)<1e-5);
  const preset=c.savePreset('Test');c.setConfig({motion:old.motion});c.applyPreset(preset.id);assert.equal(c.getConfig().motion.duration,200);
  }finally{c.dispose()}
+});
+
+test('Fresh feminine ASCII defaults never overwrite a v5 profile without migration flags', async () => {
+  const { createServer } = await import('vite');
+  const server = await createServer({ configFile:false, server:{ middlewareMode:true, hmr:false }, optimizeDeps:{ noDiscovery:true } });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    const { loadSavedConfig, sanitizeConfig } = await server.ssrLoadModule('/src/eye/storage.ts');
+    assert.equal(sanitizeConfig({}).anatomy, 'feminine');
+    assert.equal(sanitizeConfig({}).renderMode, 'ascii');
+    const saved = { anatomy:'masculine', renderMode:'pixel', zoom:1.25 };
+    Object.defineProperty(globalThis, 'localStorage', { configurable:true, value:{
+      getItem: key => key === 'uncanny-eye:config:v5' ? JSON.stringify(saved) : null,
+    }});
+    const actual = loadSavedConfig();
+    for (const [key, value] of Object.entries(saved)) assert.equal(actual[key], value);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+    await server.close();
+  }
+});
+
+test('Transparent WASM compositor fills optics, not the skin ellipse, even with an empty ink mask', async () => {
+  const { createServer } = await import('vite');
+  const server = await createServer({configFile:false,server:{middlewareMode:true,hmr:false},optimizeDeps:{noDiscovery:true}});
+  const {EyeController} = await server.ssrLoadModule('/src/eye/index.ts').finally(() => server.close());
+  const ctrl = new EyeController(new WebAssembly.Instance(new WebAssembly.Module(wasmBuf)).exports);
+  try {
+    ctrl.applyPreset('fem-cerulean');
+    ctrl.skipBoot();
+    ctrl.stepAndShade(96,60,384,384,4,6.4,1,1/60);
+    const codepoints = Uint32Array.from(new Set(ctrl.readAsciiFrame().chars));
+    ctrl.uploadGlyphAtlas({cellW:4,cellH:6,codepoints,alpha:new Uint8Array(codepoints.length*24),key:'blank'});
+    for (const transparent of [true, false, true]) {
+      const {w,h,rgba} = ctrl.compositeAscii(false, transparent);
+      const alpha = (x,y) => rgba[(Math.floor(y*h)*w+Math.floor(x*w))*4+3];
+      assert.equal(alpha(.5,.5),255);
+      assert.equal(alpha(.5,.31),transparent ? 0 : 255);
+      assert.equal(alpha(.01,.01),transparent ? 0 : 255);
+    }
+  } finally {ctrl.dispose()}
 });

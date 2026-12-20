@@ -25,6 +25,7 @@ interface EyeCanvasProps {
   className?: string;
   /** Render onto a transparent canvas (overlay + agent shell): no backdrop fill. */
   transparent?: boolean;
+  overlay?: boolean;
   /** Fit mode: renderer stays at 1× inside the host box (which scales with zoom), so the whole eye is never cropped. */
   fit?: boolean;
 }
@@ -39,7 +40,7 @@ interface EyeCanvasProps {
  * - Optional `auto180Hz` adaptive scale (OFF by default so full clarity is preserved).
  */
 export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function EyeCanvas(
-  { controller, onTelemetry, active = true, useAtlas = true, auto180Hz = false, ariaStatus, className = '', transparent = false, fit = false },
+  { controller, onTelemetry, active = true, useAtlas = true, auto180Hz = false, ariaStatus, className = '', transparent = false, overlay = false, fit = false },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -207,7 +208,10 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       const paused = controller.isPaused();
       const pauseChanged = paused !== lastPaused;
       lastPaused = paused;
-      const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
+      // Keep small glyphs supersampled; a large desktop canvas already has
+      // enough native pixels. Avoid allocating two 1600² buffers on 1x screens.
+      const direct = fit && !overlay && controller.getConfig().renderMode !== 'pixel' && w >= 560;
+      const dpr = Math.min(3, Math.max(direct ? 1 : 2, window.devicePixelRatio || 1));
       if (
         paused &&
         canvas.width === Math.round(w * dpr) &&
@@ -244,7 +248,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       controller.setQualityScale(isPixel && cfg.pixelMode === 'hd' ? adaptiveFactor : 1);
 
       const targetCols =
-        w < 240
+        overlay ? 96 : w < 240
           ? 92
           : w < 420
             ? 104
@@ -254,13 +258,15 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       const base = isPixel
         ? Math.min(6.0, Math.max(2.6, w / 210))
         : w / targetCols;
-      const cellW = Math.max(
+      const rawCellW = Math.max(
         isPixel ? 2.2 : 1.15,
         base /
           Math.max(0.55, cfg.density) /
           (isPixel && cfg.pixelMode === 'hd' ? 1 : Math.max(0.55, adaptiveFactor)),
       );
-      const cellH = isPixel ? cellW * 2.0 : cellW * 1.66;
+      // Quantize only the direct path; putImageData ignores CSS transforms.
+      const cellW = direct ? Math.round(rawCellW * dpr) / dpr : rawCellW;
+      const cellH = direct ? Math.round(rawCellW * 1.66 * dpr) / dpr : isPixel ? cellW * 2.0 : cellW * 1.66;
       const cols = Math.max(24, Math.floor(w / cellW));
       const rows = Math.max(12, Math.floor(h / cellH));
 
@@ -327,7 +333,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
         repRows = frame.rows;
         const showBg = !transparentFrame && (cfg.renderMode === 'fullcolor-ascii' || cfg.cellFill !== 'void');
 
-        if (useAtlasRef.current && !halo) {
+        if (useAtlasRef.current && (!halo || transparentFrame)) {
           const extraRamp =
             cfg.renderMode === 'custom'
               ? compileCustomRamp(cfg.customGlyphs, cfg.customAutoSort, cfg.customInvert)
@@ -337,8 +343,11 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
             controller.uploadGlyphAtlas(atlas);
             const comp = controller.compositeAscii(showBg, transparentFrame);
             if (comp.misses === 0 && comp.w > 0 && comp.h > 0) {
-              const img = ensureAtlas(comp.w, comp.h, comp.rgba);
-              if (img) {
+              const img = direct ? new ImageData(comp.rgba, comp.w, comp.h) : ensureAtlas(comp.w, comp.h, comp.rgba);
+              if (direct && img) {
+                ctx.putImageData(img, Math.round(frame.ox * dpr), Math.round(frame.oy * dpr));
+                usedAtlas = true;
+              } else if (img) {
                 atlasCtx.putImageData(img, 0, 0);
                 ctx.save();
                 ctx.imageSmoothingEnabled = false;
@@ -352,7 +361,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
 
         if (!usedAtlas) {
           if (!frame.chars.byteLength) frame = controller.readAsciiFrame();
-          if (showBg) {
+          if (showBg || transparentFrame) {
             const img = ensureOff(frame.cols, frame.rows, frame.bgRgba);
             offCtx.putImageData(img, 0, 0);
             ctx.save();
@@ -470,6 +479,7 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
   }, [controller]);
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (fit) return; // Agent surfaces arbitrate cursor, commands and reading.
     const r = canvasRef.current?.getBoundingClientRect();
     if (!r || r.width <= 0 || r.height <= 0) return;
     const nx = ((e.clientX - r.left) / r.width) * 2 - 1;

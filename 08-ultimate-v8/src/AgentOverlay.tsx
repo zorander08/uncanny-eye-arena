@@ -51,31 +51,47 @@ export function AgentOverlay() {
     let alive = true;
     let unlisten: (() => void) | null = null;
     const t = (window as any).__TAURI__;
+    let pending: [number, number] | undefined;
+    let timer = 0;
+    let listening = false;
+    const follow = () => {
+      timer = 0;
+      if (!alive || !pending) return;
+      const remaining = agentHoldRef.current - performance.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(follow, remaining + 1);
+        return;
+      }
+      ctrl.setTarget(...pending, { duration: 0.18 });
+      pending = undefined;
+    };
     if (t?.event?.listen) {
       t.event
         .listen('cursor-gaze', (ev: any) => {
           const p = ev?.payload;
           if (typeof p?.nx === 'number' && typeof p?.ny === 'number') {
             window.dispatchEvent(new Event('uncanny-eye-activity'));
-            if (performance.now() < agentHoldRef.current) return;
-            ctrl.setTarget(p.nx, p.ny, { duration: 0.18 });
+            pending = [p.nx, p.ny];
+            if (!timer) follow();
           }
         })
         .then((fn: any) => {
-          if (alive) unlisten = fn;
+          if (alive) { unlisten = fn; listening = true; }
           else fn?.();
         })
         .catch(() => {});
     }
     const onMove = (e: PointerEvent) => {
-      if (t?.event?.listen) return;
+      if (listening) return;
       const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
       const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
-      ctrl.setTarget(nx, ny, { duration: 0.18 });
+      pending = [nx, ny];
+      if (!timer) follow();
     };
     window.addEventListener('pointermove', onMove, { passive: true });
     return () => {
       alive = false;
+      clearTimeout(timer);
       unlisten?.();
       window.removeEventListener('pointermove', onMove);
     };
@@ -123,7 +139,7 @@ export function AgentOverlay() {
             intensity: 0.65,
           });
         }
-        applyPhosphorDefaults(ctrl);
+        if (!saved) applyPhosphorDefaults(ctrl);
         ctrl.skipBoot();
         ctrlRef.current = ctrl;
         cfgRef.current = ctrl.getConfig();
@@ -316,8 +332,9 @@ export function AgentOverlay() {
             position: 'relative',
             width: '100%',
             height: '100%',
+            pointerEvents: 'none',
             filter:
-              'drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000) drop-shadow(0 0 2px #000) drop-shadow(0 0 5px rgba(0,0,0,0.9))',
+              'brightness(1.45) drop-shadow(0 1px 0 #000) drop-shadow(1px 0 0 #000)',
           }}
         >
         <EyeCanvas
@@ -328,6 +345,7 @@ export function AgentOverlay() {
             lastFpsAtRef.current = now;
             setFps({ hz: Math.round(t.fps || 0), ms: Math.round((t.p95Ms || t.frameMs || 0) * 10) / 10 });
           }}
+          overlay
           useAtlas
           auto180Hz
           transparent
@@ -355,12 +373,12 @@ export function AgentOverlay() {
           style={{
             width: 30,
             height: 30,
-            borderRadius: 2,
+            borderRadius: 7,
             display: 'grid',
             placeItems: 'center',
-            color: '#b4b0a3',
-            background: 'rgba(14, 16, 13, 0.92)',
-            border: '1px solid #353a2e',
+            color: '#c8d5eb',
+            background: 'rgba(16, 19, 26, 0.92)',
+            border: '1px solid #303644',
             cursor: 'pointer',
           }}
         >
@@ -377,12 +395,12 @@ export function AgentOverlay() {
           style={{
             width: 30,
             height: 30,
-            borderRadius: 2,
+            borderRadius: 7,
             display: 'grid',
             placeItems: 'center',
-            color: voice.state === 'listening' ? '#10130d' : '#b4b0a3',
-            background: voice.state === 'listening' ? '#8fbf8a' : 'rgba(14, 16, 13, 0.92)',
-            border: voice.state === 'listening' ? '1px solid #8fbf8a' : '1px solid #353a2e',
+            color: voice.state === 'listening' ? '#10130d' : '#c8d5eb',
+            background: voice.state === 'listening' ? '#69ccab' : 'rgba(16, 19, 26, 0.92)',
+            border: voice.state === 'listening' ? '1px solid #69ccab' : '1px solid #303644',
             cursor: 'pointer',
           }}
         >
@@ -394,28 +412,31 @@ export function AgentOverlay() {
         style={{
           position: 'absolute',
           bottom: 8,
+          whiteSpace: 'nowrap',
+          maxWidth: '95%',
+          overflow: 'hidden',
           left: '50%',
           transform: 'translateX(-50%)',
           display: 'flex',
           gap: 7,
           alignItems: 'center',
           padding: '3px 8px',
-          borderRadius: 2,
-          background: 'rgba(14, 16, 13, 0.88)',
-          border: '1px solid #23261f',
-          color: '#878579',
+          borderRadius: 7,
+          background: 'rgba(16, 19, 26, 0.88)',
+          border: '1px solid #242935',
+          color: '#d6dfef',
           fontFamily: '"IBM Plex Mono", ui-monospace, Consolas, monospace',
           fontSize: 10,
           letterSpacing: '0.03em',
           pointerEvents: 'none',
-          opacity: connected ? 0.94 : 0.6,
+          opacity: connected ? 0.94 : 0.85,
         }}
       >
-        <span style={{ width: 5, height: 5, borderRadius: 1, background: connected ? '#8fbf8a' : '#d7a35a' }} />
+        <span style={{ width: 5, height: 5, borderRadius: 1, background: connected ? '#69ccab' : '#8ab1ff' }} />
         <span>{status}</span>
         {voice.interim && <span style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{voice.interim}</span>}
         {fps.hz > 0 && (
-          <span style={{ fontVariantNumeric: 'tabular-nums', color: fps.hz >= 175 ? '#8fbf8a' : fps.hz >= 115 ? '#b4b0a3' : '#d7a35a' }}>
+          <span style={{ fontVariantNumeric: 'tabular-nums', color: fps.hz >= 175 ? '#69ccab' : fps.hz >= 115 ? '#c8d5eb' : '#8ab1ff' }}>
             {fps.hz} Hz{fps.ms > 0 ? ` · ${fps.ms} ms` : ''}
           </span>
         )}

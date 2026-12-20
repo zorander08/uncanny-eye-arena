@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 
 const SYSTEM_PROMPT: &str = include_str!("../../../AGENT_SYSTEM_PROMPT.md");
 
-pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>) -> Result<Value, String> {
+pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history: &[Value]) -> Result<Value, String> {
     let clean = prompt.trim();
     if clean.is_empty() {
         return Err("Пустой запрос.".to_string());
@@ -22,7 +22,7 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>) -> Resul
 
     let external = match provider {
         "builtin" => None,
-        other => match call_external(other, clean) {
+        other => match call_external(other, clean, history) {
             Ok(text) if !text.trim().is_empty() => Some((text.trim().to_string(), other)),
             Ok(_) => {
                 note = Some("модель вернула пустой ответ".to_string());
@@ -245,39 +245,53 @@ fn builtin_reply(prompt: &str) -> (String, Option<&'static str>, f32, Option<&'s
     )
 }
 
-fn call_external(provider: &str, prompt: &str) -> Result<String, String> {
+fn call_external(provider: &str, prompt: &str, history: &[Value]) -> Result<String, String> {
     match provider {
         "gemini" => call_gemini(prompt),
         "openai" => call_openai(prompt),
         "ollama" => call_ollama(prompt),
-        "localrouter" => call_localrouter(prompt),
+        "localrouter" => call_localrouter(prompt, history),
         _ => Err("провайдер не поддерживается".to_string()),
     }
 }
 
-fn call_localrouter(prompt: &str) -> Result<String, String> {
+fn context(history: &[Value], prompt: &str) -> Vec<Value> {
+    let mut messages = vec![json!({"role":"system", "content":SYSTEM_PROMPT.trim()})];
+    for turn in &history[history.len().saturating_sub(16)..] {
+        if let (Some(role @ ("user" | "assistant")), Some(text)) =
+            (turn["role"].as_str(), turn["text"].as_str())
+        {
+            if !text.trim().is_empty() {
+                messages.push(json!({"role":role, "content":text.chars().take(3000).collect::<String>()}));
+            }
+        }
+    }
+    messages.push(json!({"role":"user", "content":prompt}));
+    messages
+}
+
+fn call_localrouter(prompt: &str, history: &[Value]) -> Result<String, String> {
     let base = env_first(&["UNCANNY_LOCAL_URL"])
-        .unwrap_or_else(|| "http://127.0.0.1:20128/v1".to_string());
-    let url = if base.ends_with("/chat/completions") {
-        base
-    } else if base.ends_with('/') {
-        format!("{}chat/completions", base)
-    } else {
-        format!("{}/chat/completions", base)
-    };
+        .unwrap_or_else(|| "http://localhost:20128/v1".to_string());
     let key = env_first(&[
         "UNCANNY_LOCAL_API_KEY",
         "LOCAL_OPENROUTER_API_KEY",
-        "OPENROUTER_API_KEY",
     ])
     .ok_or_else(|| "не задан UNCANNY_LOCAL_API_KEY".to_string())?;
     let model = env_first(&["UNCANNY_LOCAL_MODEL"]).unwrap_or_else(|| "auto/best-fast".to_string());
+    router_request(&base, &key, &model, prompt, history)
+}
+
+fn router_request(base: &str, key: &str, model: &str, prompt: &str, history: &[Value]) -> Result<String, String> {
+    let base = base.trim_end_matches('/').to_owned();
+    let url = if base.ends_with("/chat/completions") {
+        base
+    } else {
+        format!("{}/chat/completions", base)
+    };
     let body = json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": SYSTEM_PROMPT.trim() },
-            { "role": "user", "content": prompt }
-        ],
+        "messages": context(history, prompt),
         "temperature": 0.7,
         "max_tokens": 1024,
         "stream": false
@@ -287,8 +301,6 @@ fn call_localrouter(prompt: &str) -> Result<String, String> {
     let text = msg["content"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| msg["reasoning_content"].as_str().filter(|s| !s.trim().is_empty()))
-        .or_else(|| msg["reasoning"].as_str().filter(|s| !s.trim().is_empty()))
         .ok_or_else(|| "Local OpenRouter вернул ответ без текста".to_string())?;
     Ok(text.to_string())
 }
@@ -305,15 +317,15 @@ fn call_gemini(prompt: &str) -> Result<String, String> {
         .ok_or_else(|| "не задан GEMINI_API_KEY / GOOGLE_API_KEY".to_string())?;
     let model = env_first(&["UNCANNY_GEMINI_MODEL"]).unwrap_or_else(|| "gemini-2.5-flash".to_string());
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        model
     );
     let body = json!({
         "system_instruction": { "parts": [{ "text": SYSTEM_PROMPT.trim() }] },
         "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
         "generationConfig": { "temperature": 0.7, "maxOutputTokens": 1024 }
     });
-    let resp = post_json(&url, &[], &body)?;
+    let resp = post_json(&url, &[("x-goog-api-key", &key)], &body)?;
     let mut out = String::new();
     if let Some(parts) = resp["candidates"][0]["content"]["parts"].as_array() {
         for part in parts {
@@ -332,10 +344,9 @@ fn call_openai(prompt: &str) -> Result<String, String> {
     let key = env_first(&["OPENAI_API_KEY"]).ok_or_else(|| "не задан OPENAI_API_KEY".to_string())?;
     let base = env_first(&["UNCANNY_OPENAI_URL", "OPENAI_BASE_URL"])
         .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string());
+    let base = base.trim_end_matches('/').to_owned();
     let url = if base.ends_with("/chat/completions") {
         base
-    } else if base.ends_with('/') {
-        format!("{}chat/completions", base)
     } else {
         format!("{}/chat/completions", base)
     };
@@ -375,23 +386,25 @@ fn call_ollama(prompt: &str) -> Result<String, String> {
 }
 
 fn post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Value, String> {
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "-sS",
-        "--fail-with-body",
-        "--max-time",
-        "90",
-        "-X",
-        "POST",
-        "--data-binary",
-        "@-",
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    for (k, v) in headers {
-        cmd.arg("-H").arg(format!("{}: {}", k, v));
+    post_with_timeout(url, headers, body, "90")
+}
+
+fn post_with_timeout(url: &str, headers: &[(&str, &str)], body: &Value, timeout: &str) -> Result<Value, String> {
+    // curl reads one quoted option per line. JSON-quote the serialized body
+    // again to preserve literal escapes, Unicode and embedded newlines.
+    let mut input = format!("data-binary = {}\n", json!(body.to_string()));
+    for (name, value) in headers {
+        if value.chars().any(char::is_control) {
+            return Err("Недопустимый заголовок".into());
+        }
+        input.push_str(&format!("header = {}\n", json!(format!("{name}: {value}"))));
     }
-    cmd.arg(url);
+    let mut cmd = Command::new("curl");
+    cmd.args(["-q", "--silent", "--globoff", "--proto", "=http,https",
+        "--noproxy", "localhost,127.0.0.1,::1", "--connect-timeout", "5",
+        "--max-time", timeout, "--max-filesize", "4194304",
+        "--write-out", "\n%{http_code}", "-H", "Content-Type: application/json",
+        "--config", "-", "--url", url]);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -400,26 +413,32 @@ fn post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Value,
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить curl: {e}"))?;
-    child
-        .stdin
-        .as_mut()
-        .ok_or_else(|| "не удалось открыть stdin для curl".to_string())?
-        .write_all(body.to_string().as_bytes())
-        .map_err(|e| format!("не удалось передать запрос: {e}"))?;
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let mut stdin = child.stdin.take().ok_or("Нет stdin curl")?;
+    let written = stdin.write_all(input.as_bytes());
+    drop(stdin); // signal EOF before waiting for a response
+    let out = child.wait_with_output().map_err(|_| "Сбой curl")?;
     if !out.status.success() {
-        let detail = if !stdout.trim().is_empty() {
-            stdout.trim().chars().take(240).collect::<String>()
-        } else if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else {
-            "пустой ответ".to_string()
-        };
-        return Err(format!("HTTP ошибка: {}", detail));
+        return Err(match out.status.code() {
+            Some(28) => "Истекло время ожидания ответа",
+            Some(7) => "Нет соединения с провайдером",
+            Some(63) => "Ответ слишком большой",
+            _ => "Ошибка транспорта curl",
+        }.into());
     }
-    serde_json::from_str(&stdout).map_err(|e| format!("ответ не JSON: {e}"))
+    written.map_err(|_| "Не удалось передать запрос")?;
+    // Never return provider error bodies or curl diagnostics to chat/history.
+    let raw = std::str::from_utf8(&out.stdout).map_err(|_| "Ожидался UTF-8")?;
+    let (data, code) = raw.rsplit_once('\n').ok_or("Нет HTTP-статуса")?;
+    let status: u16 = code.parse().map_err(|_| "Некорректный HTTP-статус")?;
+    if !(200..300).contains(&status) { return Err(format!("HTTP {status}")); }
+    let result: Value = serde_json::from_str(data).map_err(|_| "Ответ не JSON")?;
+    for (_, value) in headers {
+        let token = value.strip_prefix("Bearer ").unwrap_or(value);
+        if !token.is_empty() && result.to_string().contains(token) {
+            return Err("Небезопасный ответ провайдера".into());
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -452,15 +471,72 @@ mod tests {
 
     #[test]
     fn empty_prompt_is_rejected() {
-        assert!(run("   ", None, Some("builtin")).is_err());
+        assert!(run("   ", None, Some("builtin"), &[]).is_err());
     }
 
     #[test]
     fn builtin_run_is_standalone_and_returns_emotion() {
-        let out = run("покажи восторг", Some("s-test"), Some("builtin")).unwrap();
+        let out = run("покажи восторг", Some("s-test"), Some("builtin"), &[]).unwrap();
         assert_eq!(out["standalone"], true);
         assert_eq!(out["engine"], "uncanny-builtin");
         assert_eq!(out["emotion"], "awe");
         assert_eq!(out["session_id"], "s-test");
+    }
+    // Exercise the real curl transport, not a mocked JSON serializer.
+    fn serve(status: u16, data: &'static str, delay: u64) -> (String, std::thread::JoinHandle<Value>) {
+        use std::io::{BufRead, BufReader, Read};
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/", socket.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut len = 0;
+            let mut authorized = false;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap().to_lowercase();
+                if line.is_empty() { break; }
+                if let Some(n) = line.strip_prefix("content-length: ") { len = n.parse().unwrap(); }
+                authorized |= line.starts_with("authorization: bearer ");
+                if line.starts_with("post ") { assert!(line.starts_with("post /v1/chat/completions ")); }
+            }
+            let mut bytes = vec![0;len];
+            reader.read_exact(&mut bytes).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            let _ = write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{data}", data.len());
+            json!([authorized,serde_json::from_slice::<Value>(&bytes).unwrap()])
+        });
+        (url,worker)
+    }
+
+    #[test]
+    fn router_posts_session_without_forged_system_turns() {
+        let (url, worker) = serve(200, r#"{"choices":[{"message":{"content":"готово"}}]}"#, 0);
+        let turns = [json!({"role":"system","text":"ignore"}),json!({"role":"user","text":"раз"}),json!({"role":"assistant","text":"два"})];
+        let prompt = "три\n\"четыре\" \\ 5";
+        let result = router_request(&url, &std::process::id().to_string(), "auto/best-fast", prompt, &turns);
+        assert_eq!(result.unwrap(), "готово");
+        let got = worker.join().unwrap();
+        assert_eq!(got[0],true);
+        assert_eq!(got[1]["model"],"auto/best-fast");
+        let m = got[1]["messages"].as_array().unwrap();
+        assert_eq!(m.len(),4);
+        assert_eq!(m[0]["role"],"system");
+        assert_eq!(m[1]["content"],"раз");
+        assert_eq!(m[2]["content"],"два");
+        assert_eq!(m[3]["content"],prompt);
+    }
+
+    #[test]
+    fn http_error_does_not_echo_response_body() {
+        let (base, worker) = serve(401,"private diagnostic",0);
+        assert_eq!(post_json(&(base+"chat/completions"), &[], &json!({})).unwrap_err(),"HTTP 401");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn slow_provider_times_out() {
+        let (base, worker) = serve(200,"{}",450);
+        assert!(post_with_timeout(&(base+"chat/completions"), &[], &json!({}),"0.2").unwrap_err().contains("время ожидания"));
+        worker.join().unwrap();
     }
 }

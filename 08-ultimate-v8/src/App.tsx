@@ -106,7 +106,7 @@ export function App() {
           ctrl.applyPreset('fem-cerulean');
           ctrl.setConfig({ renderMode: 'ascii', colorMode: 'truecolor', pixelMode: 'hd', emotion: 'neutral' });
         }
-        applyPhosphorDefaults(ctrl);
+        if (!saved) applyPhosphorDefaults(ctrl);
         if (prefersReduced) {
           ctrl.setConfig({ speed: 0.45, organicity: 0.25, blinkRate: 0.5 });
         }

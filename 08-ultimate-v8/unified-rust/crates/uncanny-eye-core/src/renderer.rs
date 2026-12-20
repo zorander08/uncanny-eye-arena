@@ -211,6 +211,7 @@ pub struct EyeRenderer {
     pub bg: Vec<u8>,
     pub bg_rgba: Vec<u8>,
     pub has_bg: Vec<u8>,
+    overlay_solid: Vec<bool>,
 
     // Pixel RGBA output buffer (pix_w * pix_h * 4)
     pub pix_rgba: Vec<u8>,
@@ -245,7 +246,7 @@ pub struct EyeRenderer {
 
     // Glyph atlas & software ASCII->RGBA compositor (from 180-frames-best-eye)
     pub atlas: GlyphAtlas,
-    composed_cells: Vec<(u32, [u8; 6])>,
+    composed_cells: Vec<(u32, [u8; 6], bool)>,
     composed_alpha: Vec<u8>,
     composed_layout: (usize, usize, usize, usize, u64, bool),
     pub ascii_rgba: Vec<u8>,
@@ -288,6 +289,7 @@ impl EyeRenderer {
             bg: Vec::new(),
             bg_rgba: Vec::new(),
             has_bg: Vec::new(),
+            overlay_solid: Vec::new(),
             pix_rgba: Vec::new(),
             prev_chars: Vec::new(),
             prev_fg: Vec::new(),
@@ -337,6 +339,7 @@ impl EyeRenderer {
             self.bg.resize(n * 3, 0);
             self.bg_rgba.resize(n * 4, 0);
             self.has_bg.resize(n, 0);
+            self.overlay_solid.resize(n, false);
         }
     }
 
@@ -1298,7 +1301,7 @@ impl EyeRenderer {
                 let pupil_aa = if fc.is_pixel {
                     clamp(fc.aa * 4.2, 0.015, 0.09)
                 } else {
-                    0.01
+                    clamp(fc.edge_band * 2.1, 0.05, 0.18)
                 };
                 let iris_mix = sstep(1.0 - pupil_aa, 1.0 + pupil_aa, pf);
 
@@ -1941,7 +1944,7 @@ impl EyeRenderer {
                     let pupil_aa = if fc.is_pixel {
                         clamp(fc.aa * 4.5, 0.015, 0.09)
                     } else {
-                        0.01
+                        clamp(fc.edge_band * 2.1, 0.05, 0.18)
                     };
                     let iris_mix = sstep(1.0 - pupil_aa, 1.0 + pupil_aa, pf);
 
@@ -2726,7 +2729,7 @@ impl EyeRenderer {
                 let pupil_aa = if fc.is_pixel {
                     clamp(fc.aa * 4.0, 0.015, 0.09)
                 } else {
-                    0.01
+                    clamp(fc.edge_band * 2.1, 0.05, 0.18)
                 };
                 let iris_mix = sstep(1.0 - pupil_aa, 1.0 + pupil_aa, pf);
 
@@ -3911,6 +3914,15 @@ impl EyeRenderer {
                         }
                     };
 
+                    // Body coverage also includes the broad skin/mantle falloff.
+                    // Only the optical surface needs solid pixels between glyphs.
+                    self.overlay_solid[i] = matches!(s.reg,
+                        CellRegion::Pupil | CellRegion::PupilRim | CellRegion::HeartPupil |
+                        CellRegion::HeartRim | CellRegion::Iris | CellRegion::Collarette |
+                        CellRegion::Crypt | CellRegion::Fleck | CellRegion::Limbus |
+                        CellRegion::Sclera | CellRegion::Catchlight | CellRegion::Vein |
+                        CellRegion::Caruncle | CellRegion::Meniscus | CellRegion::Waterline);
+
                     if glyph == ' ' && bg_mix < 0.02 && !s.is_body {
                         self.has_bg[i] = 0;
                         self.bg_rgba[i * 4 + 3] = 0;
@@ -4036,7 +4048,7 @@ impl EyeRenderer {
         let layout = (cols, rows, gw, gh, self.atlas.revision, transparent);
         let reuse = self.composed_layout == layout && self.composed_alpha == self.atlas.alpha;
         if !reuse {
-            self.composed_cells.resize(cols * rows, (0, [0; 6]));
+            self.composed_cells.resize(cols * rows, (0, [0; 6], false));
             self.composed_alpha.clone_from(&self.atlas.alpha);
             self.composed_layout = layout;
         }
@@ -4056,7 +4068,7 @@ impl EyeRenderer {
                 let ci = cell_row_off + c;
                 let co = ci * 3;
                 let cp = self.chars[ci];
-                let cell_has_bg = self.has_bg[ci] != 0;
+                let cell_has_bg = self.has_bg[ci] != 0 && (!transparent || self.overlay_solid[ci]);
                 let use_bg = if transparent { cell_has_bg } else { show_bg && cell_has_bg };
                 let (br, bgc, bb) = if use_bg {
                     (self.bg[co], self.bg[co + 1], self.bg[co + 2])
@@ -4065,7 +4077,7 @@ impl EyeRenderer {
                 };
                 let slot = self.atlas.lookup(cp);
                 if slot.is_none() && cp != 32 { misses += 1; }
-                let key = (cp, [br, bgc, bb, self.fg[co], self.fg[co+1], self.fg[co+2]]);
+                let key = (cp, [br, bgc, bb, self.fg[co], self.fg[co+1], self.fg[co+2]], use_bg);
                 if reuse && self.composed_cells[ci] == key { continue; }
                 self.composed_cells[ci] = key;
                 let px_base = c * gw * 4;
