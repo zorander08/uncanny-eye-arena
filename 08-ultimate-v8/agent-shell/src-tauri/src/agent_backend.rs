@@ -36,19 +36,24 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
     };
 
     let (output, emotion, intensity, action, engine) = if let Some((text, p)) = external {
+        let forced = if is_builtin_command(clean) && clean.chars().count() <= 180 {
+            requested_emotion(clean)
+        } else {
+            None
+        };
         if let Some((clean_text, d_em, d_int, d_act)) = parse_eye_directive(&text) {
             let clean_text = if clean_text.is_empty() { "Готово.".to_string() } else { clean_text };
-            (clean_text, d_em, d_int.unwrap_or(0.86), d_act, p)
-        } else {
-            // Some OpenAI-compatible models refuse to "execute commands" instead of
-            // emitting a directive. For explicit short avatar commands the host
-            // applies the deterministic builtin action so the eye always responds.
+            let em = forced.or(d_em);
+            let inten = match (forced, em) {
+                (Some(_), Some("love" | "strongly-in-love")) => 1.0,
+                _ => d_int.unwrap_or(0.86),
+            };
+            (clean_text, em, inten, d_act, p)
+        } else if forced.is_some() || (is_builtin_command(clean) && clean.chars().count() <= 180) {
             let (b_text, b_em, b_amp, b_act) = builtin_reply(clean);
-            if (b_em.is_some() || b_act.is_some()) && clean.chars().count() <= 180 {
-                (b_text, b_em, b_amp, b_act, p)
-            } else {
-                (text, None, 0.86_f32, None, p)
-            }
+            (b_text, b_em, b_amp, b_act, p)
+        } else {
+            (text, None, 0.86_f32, None, p)
         }
     } else {
         let (text, em, amp, act) = builtin_reply(clean);
@@ -142,7 +147,18 @@ fn builtin_reply(prompt: &str) -> (String, Option<&'static str>, f32, Option<&'s
     if has(&["закрой настрой", "скрыть настрой"]) {
         return ("Закрываю панель настроек.".to_string(), None, 0.72, Some("close_settings"));
     }
-    if has(&["кто ты", "что ты умеешь", "что умеешь", "help", "помощь", "команды", "возможност"]) {
+    if has(&[
+        "кто ты",
+        "что ты умеешь",
+        "что умеешь",
+        "что ты вообще можешь",
+        "что можешь делать",
+        "как ты можешь",
+        "help",
+        "помощь",
+        "команды",
+        "возможност",
+    ]) {
         return (
             "Я — встроенный агент Uncanny Eye Shell: отдельный Rust-процесс внутри приложения, без зависимости от OpenCode. Я управляю глазом-аватаром, помню сессии и вложения, а для сложных ответов подключаю Ollama, Google AI Studio (Gemini) или ChatGPT по ключу из окружения. Напиши, например: «покажи гнев», «покажи благоговение», «включи любовь», «сбрось вид» или «открой настройки».".to_string(),
             Some("neutral"),
@@ -174,17 +190,17 @@ fn builtin_reply(prompt: &str) -> (String, Option<&'static str>, f32, Option<&'s
             None,
         );
     }
-    if has(&["сильная любов", "strongly-in-love", "сильно люб"]) {
+    if has(&["влюб", "влюбл", "сильная любов", "сильно люб", "любов", "strongly-in-love"]) {
         return (
-            "Включаю сильную любовь на полной интенсивности: максимальное расширение зрачка и тёплый контур.".to_string(),
+            "Включаю любовь на полной интенсивности: максимальное расширение зрачка и тёплый контур-сердце.".to_string(),
             Some("strongly-in-love"),
             1.0,
             None,
         );
     }
-    if has(&["любов", "симпат", "love", "нежн"]) {
+    if has(&["симпат", "love", "нежн"]) {
         return (
-            "Включаю любовь на полной интенсивности: расширение зрачка, тёплый оттенок, сердечный контур.".to_string(),
+            "Включаю симпатию на полной интенсивности: зрачок расширен, тёплый блеск и мягкий контур.".to_string(),
             Some("love"),
             1.0,
             None,
@@ -264,6 +280,122 @@ fn builtin_reply(prompt: &str) -> (String, Option<&'static str>, f32, Option<&'s
         0.84,
         None,
     )
+}
+
+fn is_builtin_command(prompt: &str) -> bool {
+    let p = prompt.to_lowercase();
+    let words = [
+        "любую эмоц",
+        "любая эмоц",
+        "какую-нибудь эмоц",
+        "какую нибудь эмоц",
+        "покажи эмоц",
+        "покажи любую",
+        "эмоцию",
+        "влюб",
+        "влюбл",
+        "сильно люб",
+        "сильная любов",
+        "strongly-in-love",
+        "любов",
+        "симпат",
+        "love",
+        "нежн",
+        "гнев",
+        "злост",
+        "ярост",
+        "rage",
+        "сердит",
+        "восторг",
+        "благогов",
+        "восхищ",
+        "awe",
+        "удивл",
+        "страх",
+        "бояз",
+        "fear",
+        "испуг",
+        "любопыт",
+        "интерес",
+        "curios",
+        "подозр",
+        "недовер",
+        "suspicion",
+        "спокой",
+        "нейтрал",
+        "neutral",
+        "расслаб",
+        "фокус",
+        "сосред",
+        "focus",
+        "сон",
+        "спать",
+        "sleep",
+        "дрем",
+        "охот",
+        "hunt",
+        "цель",
+        "сброс",
+        "reset",
+        "сбрось",
+        "привет",
+        "здравств",
+        "hello",
+        "посмотри влево",
+        "посмотри вправо",
+        "посмотри вверх",
+        "посмотри вниз",
+        "смотри на курсор",
+        "следи за курсором",
+        "моргни",
+        "blink",
+        "открой настройки",
+        "открыть настройки",
+        "закрой настройки",
+        "скрыть настройки",
+    ];
+    words.iter().any(|w| p.contains(w))
+}
+
+/// Deterministic Russian emotion vocabulary used to keep explicit avatar
+/// commands stable even if an external model forgets or mislabels the directive.
+fn requested_emotion(prompt: &str) -> Option<&'static str> {
+    let p = prompt.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| p.contains(w));
+    if has(&["симпат", "нежн"]) {
+        return Some("love");
+    }
+    if has(&["влюб", "сильная любов", "сильно люб", "любов", "strongly-in-love"]) {
+        return Some("strongly-in-love");
+    }
+    if has(&["гнев", "злост", "ярост", "rage", "сердит"]) {
+        return Some("rage");
+    }
+    if has(&["восторг", "благогов", "восхищ", "awe", "удивл"]) {
+        return Some("awe");
+    }
+    if has(&["страх", "бояз", "fear", "испуг"]) {
+        return Some("fear");
+    }
+    if has(&["любопыт", "интерес", "curios"]) {
+        return Some("curiosity");
+    }
+    if has(&["подозр", "недовер", "suspicion"]) {
+        return Some("suspicion");
+    }
+    if has(&["спокой", "нейтрал", "neutral", "расслаб"]) {
+        return Some("neutral");
+    }
+    if has(&["фокус", "сосред", "focus"]) {
+        return Some("focus");
+    }
+    if has(&["сон", "спать", "sleep", "дрем"]) {
+        return Some("sleepy");
+    }
+    if has(&["охот", "hunt"]) {
+        return Some("hunt");
+    }
+    None
 }
 
 fn valid_emotion(name: &str) -> Option<&'static str> {
@@ -571,8 +703,10 @@ mod tests {
         assert!(amp >= 0.9);
         let (_, _, _, action) = builtin_reply("открой настройки глаза");
         assert_eq!(action, Some("open_settings"));
-        let (_, em, _, _) = builtin_reply("включи любовь");
+        let (_, em, _, _) = builtin_reply("включи симпатию");
         assert_eq!(em, Some("love"));
+        let (_, em, _, _) = builtin_reply("влюбись в меня");
+        assert_eq!(em, Some("strongly-in-love"));
     }
 
     #[test]

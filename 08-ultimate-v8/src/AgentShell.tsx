@@ -139,9 +139,13 @@ function localAgentReply(prompt: string, ctrl: EyeController): string {
     setEmotion('awe', 0.94);
     return 'Показываю благоговение: широко раскрытый глаз, мягкий блик и замедленный взгляд вверх.';
   }
-  if (/(любов|симпат|love|нежн)/.test(p)) {
+  if (/(влюб|сильная любов|сильно люб|любов|strongly)/.test(p)) {
+    setEmotion('strongly-in-love', 1);
+    return 'Включаю любовь на полной интенсивности: максимальное расширение зрачка и тёплый контур-сердце.';
+  }
+  if (/(симпат|нежн|love)/.test(p)) {
     setEmotion('love', 1);
-    return 'Включаю любовь на полной интенсивности: расширение зрачка, тёплый оттенок, сердечный контур.';
+    return 'Включаю симпатию на полной интенсивности: расширение зрачка, тёплый оттенок, мягкий взгляд.';
   }
   if (/(страх|бояз|fear|испуг)/.test(p)) {
     setEmotion('fear', 0.9);
@@ -199,20 +203,8 @@ const SETTINGS_TABS = [
 
 type SettingsTab = (typeof SETTINGS_TABS)[number]['id'];
 
-const EMOTION_LABEL: Partial<Record<EmotionId, string>> = {
-  neutral: 'Спокойствие',
-  focus: 'Фокус',
-  love: 'Любовь',
-  'strongly-in-love': 'Сильная любовь',
-  rage: 'Гнев',
-  fear: 'Страх',
-  curiosity: 'Любопытство',
-  suspicion: 'Подозрение',
-  awe: 'Благоговение',
-};
-
 function emotionLabel(id: EmotionId) {
-  return EMOTION_LABEL[id] ?? EMOTION_LIST.find(e => e.id === id)?.label ?? id;
+  return EMOTION_LIST.find(e => e.id === id)?.label ?? id;
 }
 
 export function AgentShell() {
