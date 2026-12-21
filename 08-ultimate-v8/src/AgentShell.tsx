@@ -562,7 +562,7 @@ export function AgentShell() {
     // Fresh session: relaxed open gaze toward the user, not locked down at
     // the auto-focused empty composer.
     ctrl?.setTarget(0, -0.06, { duration: 0.32 });
-    setStatus('Новая сессия');
+    setStatus(native ? 'Агент готов' : 'Локальный режим');
     promptRef.current?.focus();
   }, [stopReading]);
 
