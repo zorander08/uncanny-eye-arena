@@ -110,9 +110,9 @@ function loadModel(): string {
 }
 
 const QUICK_PROMPTS = [
-  { icon: Orbit, label: 'Спокойствие', text: 'Покажи спокойствие и посмотри на курсор' },
-  { icon: Sparkles, label: 'Восторг', text: 'Покажи восторг и плавно переведи взгляд вверх' },
-  { icon: Heart, label: 'Любовь', text: 'Покажи любовь' },
+  { icon: Orbit, label: 'Спокойствие', emotion: 'neutral' as const, text: 'Покажи спокойствие и посмотри на курсор' },
+  { icon: Sparkles, label: 'Восторг', emotion: 'awe' as const, text: 'Покажи восторг и плавно переведи взгляд вверх' },
+  { icon: Heart, label: 'Любовь', emotion: 'strongly-in-love' as const, text: 'Покажи любовь' },
 ];
 
 function uid() {
@@ -952,8 +952,15 @@ export function AgentShell() {
         <footer className="agent-composer-wrap">
           {messages.length === 0 && (
             <div className="agent-suggestions" aria-label="Быстрые запросы">
-              {QUICK_PROMPTS.map(({icon:Icon,text,label}) => (
-                <button key={label} type="button" title={text} onClick={() => void submit(text)}>
+              {QUICK_PROMPTS.map(({icon:Icon,text,label,emotion}) => (
+                <button
+                  key={label}
+                  type="button"
+                  title={text}
+                  className={config?.emotion === emotion ? 'is-active' : ''}
+                  aria-pressed={config?.emotion === emotion}
+                  onClick={() => void submit(text)}
+                >
                   <Icon size={16}/>{label}
                 </button>
               ))}

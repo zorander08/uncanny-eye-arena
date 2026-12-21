@@ -868,6 +868,14 @@
 @media (hover: none) {
   .agent-copy-btn { opacity: .7; pointer-events: auto; }
 }
+.agent-suggestions button[aria-pressed="true"],
+.agent-suggestions button.is-active {
+  color: #f5f9ff;
+  border-color: rgba(109, 168, 255, 0.72);
+  background: rgba(57, 117, 246, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(109, 168, 255, 0.16);
+}
+
 /* Chat edge fade + slim scrollbar for long agent answers. */
 .agent-chat {
   scrollbar-width: thin;
