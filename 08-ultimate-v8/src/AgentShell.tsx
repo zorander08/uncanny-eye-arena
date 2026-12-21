@@ -549,7 +549,10 @@ export function AgentShell() {
   const newSession = useCallback(() => {
     const id = `s-${Date.now().toString(36)}`;
     const s: AgentSession = { id, title: 'Новая сессия', updated: Date.now() };
-    setSessions((prev) => [s, ...prev]);
+    setSessions((prev) => [
+      s,
+      ...prev.filter((x) => x.title !== 'Новая сессия' || (history[x.id]?.length ?? 0) > 0),
+    ]);
     setHistory((prev) => ({ ...prev, [id]: [] }));
     selectSession(id);
     setPrompt('');
@@ -564,7 +567,7 @@ export function AgentShell() {
     ctrl?.setTarget(0, -0.06, { duration: 0.32 });
     setStatus(native ? 'Агент готов' : 'Локальный режим');
     promptRef.current?.focus();
-  }, [stopReading]);
+  }, [history, stopReading]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
