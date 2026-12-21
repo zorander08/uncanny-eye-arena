@@ -916,3 +916,23 @@
 .agent-eye-fps strong { transition: color .35s ease; }
 
 @media(prefers-reduced-motion:reduce){.agent-shell *{animation:none!important;transition:none!important}}
+
+/* Quick emotions caption on empty/new sessions. */
+.agent-suggestions {
+  position: relative;
+  padding-top: 22px;
+}
+.agent-suggestions::before {
+  content: "Быстрые эмоции";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #7182a6;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
