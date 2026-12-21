@@ -666,6 +666,8 @@
 .agent-shell .agent-send {background:var(--blue);color:white;border-radius:11px; width:38px; height:38px}
 .agent-send:disabled {cursor:default}
 .agent-send:not(:disabled):hover {background:#548bff}
+.agent-send.is-stop {background:#d9534f;color:#fff}
+.agent-send.is-stop:hover {background:#e26662}
 .agent-keyhints {display:flex;gap:18px;justify-content:center;margin-top:14px;color:var(--ink-4);font-size:11px}
 .agent-keyhints kbd {font:11px var(--font-mono);color:#a6afbf}
 .agent-settings,.agent-model-menu,.agent-eye-toast {border-radius:13px;background:var(--bg-panel)}

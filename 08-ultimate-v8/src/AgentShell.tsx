@@ -7,6 +7,7 @@ import {
   Paperclip,
   Plus,
   ArrowUp,
+  Square,
   Settings,
   Sparkles,
   X,
@@ -313,6 +314,7 @@ export function AgentShell() {
   const ctrlRef = useRef<EyeController | null>(null);
   const cursorRef = useRef<{ x: number; y: number } | null>(null);
   const busyRef = useRef(false);
+  const runTokenRef = useRef(0);
   const holdUntilRef = useRef(0);
   const readTimerRef = useRef<number | null>(null);
   const messages = history[activeSession] ?? [];
@@ -611,6 +613,7 @@ export function AgentShell() {
             .map((a) => `--- ${a.name} ---\n${(a.text ?? '(бинарный или слишком большой файл)').slice(0, 12000)}`)
             .join('\n\n')}`
         : typed;
+      const runToken = ++runTokenRef.current;
       appendMessage(sid, { id: uid(), role: 'user', text: `${typed}${suffix}` });
       setPrompt('');
       setAttachments([]);
@@ -681,6 +684,8 @@ export function AgentShell() {
         reply = 'Ошибка связи с оболочкой. Повторите запрос.';
         appliedEmotion = true;
       }
+      // Cancelled while the backend request was still in flight.
+      if (runTokenRef.current !== runToken) return;
       if (!reply) {
         reply = ctrl && activeRef.current === sid ? localAgentReply(typed, ctrl) : 'Нет ответа от агента.';
         appliedEmotion = true;
@@ -718,6 +723,18 @@ export function AgentShell() {
     [activeSession, messages, aimAtPoint, appendMessage, attachments, busy, model, modelInfo.label, prompt, readElement, stopReading],
   );
   submitRef.current = submit;
+
+  const stopGeneration = useCallback(() => {
+    if (!busyRef.current) return;
+    runTokenRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setPendingSession('');
+    holdUntilRef.current = 0;
+    stopReading();
+    setStatus('Остановлено');
+    ctrlRef.current?.setEmotion('neutral', { intensity: 0.78 });
+  }, [stopReading]);
 
   const pickFiles = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -1086,9 +1103,21 @@ export function AgentShell() {
                   )}
                 </div>
               </div>
-              <button type="submit" className="agent-send" disabled={!prompt.trim() || busy} aria-label="Отправить">
-                <ArrowUp size={21} />
-              </button>
+              {busy ? (
+                <button
+                  type="button"
+                  className="agent-send is-stop"
+                  onClick={stopGeneration}
+                  aria-label="Остановить"
+                  title="Остановить ответ"
+                >
+                  <Square size={15} fill="currentColor" />
+                </button>
+              ) : (
+                <button type="submit" className="agent-send" disabled={!prompt.trim()} aria-label="Отправить">
+                  <ArrowUp size={21} />
+                </button>
+              )}
             </div>
           </form>
           <div className="agent-keyhints" aria-hidden="true">
