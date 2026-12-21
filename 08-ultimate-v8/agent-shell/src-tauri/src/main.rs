@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
@@ -13,6 +15,8 @@ struct ShellState {
     overlay_visible: AtomicBool,
     geometry_dirty: AtomicBool,
     minimized: AtomicBool,
+    overlay_pos: Mutex<Option<PhysicalPosition<i32>>>,
+    pos_save_pending: AtomicBool,
 }
 
 impl ShellState {
@@ -22,6 +26,8 @@ impl ShellState {
             overlay_visible: AtomicBool::new(false),
             geometry_dirty: AtomicBool::new(true),
             minimized: AtomicBool::new(false),
+            overlay_pos: Mutex::new(None),
+            pos_save_pending: AtomicBool::new(false),
         }
     }
 }
@@ -85,12 +91,90 @@ fn spawn_daemon_if_present() {
     }
 }
 
+fn overlay_pos_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("APPDATA") {
+        return Some(PathBuf::from(dir).join("uncanny-eye").join("overlay-position.json"));
+    }
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(dir).join("uncanny-eye").join("overlay-position.json"));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join("uncanny-eye").join("overlay-position.json"))
+}
+
+fn load_overlay_position() -> Option<PhysicalPosition<i32>> {
+    let text = std::fs::read_to_string(overlay_pos_path()?).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let x = value.get("x")?.as_i64()? as i32;
+    let y = value.get("y")?.as_i64()? as i32;
+    Some(PhysicalPosition::new(x, y))
+}
+
+fn save_overlay_position(pos: PhysicalPosition<i32>) {
+    let Some(path) = overlay_pos_path() else { return; };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{{\"x\":{},\"y\":{}}}", pos.x, pos.y));
+}
+
+fn schedule_overlay_position_save(app: &AppHandle, pos: PhysicalPosition<i32>) {
+    {
+        let state = app.state::<ShellState>();
+        if let Ok(mut slot) = state.overlay_pos.lock() {
+            *slot = Some(pos);
+        }
+        if state.pos_save_pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+    }
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        let state = app.state::<ShellState>();
+        let next = {
+            let mut slot = state.overlay_pos.lock().ok();
+            match slot.as_mut().and_then(|g| g.take()) {
+                Some(p) => Some(p),
+                None => {
+                    state.pos_save_pending.store(false, Ordering::SeqCst);
+                    None
+                }
+            }
+        };
+        match next {
+            Some(p) => save_overlay_position(p),
+            None => break,
+        }
+    });
+}
+
 fn place_overlay_bottom_right(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("overlay") {
+        let size = win.outer_size().ok();
+        if let Some(saved) = load_overlay_position() {
+            if let Some(ws) = size {
+                let cx = saved.x + ws.width as i32 / 2;
+                let cy = saved.y + ws.height as i32 / 2;
+                let on_monitor = win
+                    .available_monitors()
+                    .map(|monitors| {
+                        monitors.iter().any(|m| {
+                            let mp = m.position();
+                            let ms = m.size();
+                            cx >= mp.x && cx <= mp.x + ms.width as i32 && cy >= mp.y && cy <= mp.y + ms.height as i32
+                        })
+                    })
+                    .unwrap_or(false);
+                if on_monitor {
+                    let _ = win.set_position(saved);
+                    return;
+                }
+            }
+        }
         if let Ok(Some(mon)) = win.current_monitor() {
             let p = mon.position();
             let s = mon.size();
-            if let Ok(ws) = win.outer_size() {
+            if let Some(ws) = size {
                 let x = p.x + s.width as i32 - ws.width as i32 - 32;
                 let y = p.y + s.height as i32 - ws.height as i32 - 80;
                 let _ = win.set_position(PhysicalPosition::new(x, y));
@@ -275,11 +359,15 @@ fn main() {
                     }
                     _ => {}
                 },
-                "overlay" => {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                "overlay" => match event {
+                    tauri::WindowEvent::Moved(pos) => {
+                        schedule_overlay_position_save(app, *pos);
+                    }
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         set_overlay_visible(app, false);
                     }
+                    _ => {}
                 }
                 _ => {}
             }
