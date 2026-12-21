@@ -53,8 +53,10 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
 
     let external = match provider {
         "builtin" => None,
-        other => match call_external(other, clean, history, model) {
-            Ok(text) if !text.trim().is_empty() => Some((text.trim().to_string(), other)),
+        other => match run_external_tool_loop(other, clean, history, model) {
+            Ok((text, facts)) if !text.trim().is_empty() || !facts.is_empty() => {
+                Some((text.trim().to_string(), facts, other))
+            }
             Ok(_) => {
                 note = Some("модель вернула пустой ответ".to_string());
                 None
@@ -66,7 +68,7 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
         },
     };
 
-    let (output, emotion, intensity, action, engine) = if let Some((text, p)) = external {
+    let (output, emotion, intensity, action, engine) = if let Some((text, facts, p)) = external {
         let forced = if is_builtin_command(clean) && clean.chars().count() <= 180 {
             requested_emotion(clean)
         } else {
@@ -76,21 +78,13 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
             Some((clean_text, em, inten, act)) => (clean_text, em, inten, act),
             None => (text.clone(), None, None, None),
         };
-        let (clean_text, tool_results) = parse_tool_directives(&after_eye);
         let em = forced.or(d_em);
         let inten = match (forced, em) {
             (Some(_), Some("love" | "strongly-in-love")) => 1.0,
             _ => d_int.unwrap_or(0.86),
         };
-        if !tool_results.is_empty() {
-            let facts: Vec<String> = tool_results
-                .into_iter()
-                .map(|res| match res {
-                    Ok(msg) => msg,
-                    Err(err) => format!("Не удалось выполнить действие: {}", err),
-                })
-                .collect();
-            let base = if clean_text.is_empty() { "Готово.".to_string() } else { clean_text };
+        if !facts.is_empty() {
+            let base = if after_eye.is_empty() { "Готово.".to_string() } else { after_eye };
             (format!("{}\n\n{}", base, facts.join("\n")), em, inten, d_act, p)
         } else if forced.is_some() || (is_builtin_command(clean) && clean.chars().count() <= 180) {
             let (b_text, b_em, b_amp, b_act) = builtin_reply(clean);
@@ -548,25 +542,83 @@ fn execute_tool_value(value: &Value) -> Result<String, String> {
         }
         "list_desktop" => {
             let desktop = desktop_dir()?;
-            let mut items: Vec<String> = Vec::new();
-            let rd = fs::read_dir(&desktop).map_err(|e| format!("не удалось прочитать рабочий стол: {}", e))?;
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if entry.path().is_dir() {
-                    items.push(format!("{}/", name));
-                } else {
-                    items.push(name);
-                }
-            }
-            items.sort();
+            let items = list_entries(&desktop)?;
             if items.is_empty() {
                 Ok(format!("Рабочий стол пуст: {}", desktop.display()))
             } else {
                 Ok(format!("Рабочий стол ({}):\n- {}", desktop.display(), items.join("\n- ")))
             }
         }
+        "list_dir" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let target = safe_desktop_path(rel)?;
+            let items = list_entries(&target)?;
+            if items.is_empty() {
+                Ok(format!("Папка пуста: {}", target.display()))
+            } else {
+                Ok(format!("Содержимое {}:\n- {}", target.display(), items.join("\n- ")))
+            }
+        }
+        "read_file" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let target = safe_desktop_path(rel)?;
+            let text = fs::read_to_string(&target).map_err(|e| format!("не удалось прочитать файл: {}", e))?;
+            let truncated: String = text.chars().take(16000).collect();
+            Ok(format!("Файл {}:\n{}", target.display(), truncated))
+        }
+        "append_file" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let content = value["content"].as_str().unwrap_or("");
+            let target = safe_desktop_path(rel)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку: {}", e))?;
+            }
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&target)
+                .map_err(|e| format!("не удалось открыть файл: {}", e))?;
+            file.write_all(content.as_bytes()).map_err(|e| format!("не удалось дописать файл: {}", e))?;
+            Ok(format!("Файл дополнен: {} (+{} байт)", target.display(), content.len()))
+        }
+        "fetch_url" => {
+            let url = value["url"].as_str().unwrap_or("").trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("fetch_url принимает только http/https URL".to_string());
+            }
+            let mut cmd = Command::new("curl");
+            cmd.args(["-sS", "--fail-with-body", "--max-time", "20", "-L", url]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let out = cmd.output().map_err(|e| format!("не удалось запустить curl: {}", e))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("ошибка загрузки: {}", err.trim()));
+            }
+            let body = String::from_utf8_lossy(&out.stdout);
+            let truncated: String = body.chars().take(12000).collect();
+            Ok(format!("URL {}:\n{}", url, truncated))
+        }
         _ => Err(format!("неизвестное действие: {}", name)),
     }
+}
+
+fn list_entries(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let mut items: Vec<String> = Vec::new();
+    let rd = fs::read_dir(dir).map_err(|e| format!("не удалось прочитать папку: {}", e))?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if entry.path().is_dir() {
+            items.push(format!("{}/", name));
+        } else {
+            items.push(name);
+        }
+    }
+    items.sort();
+    Ok(items)
 }
 
 fn parse_tool_directives(text: &str) -> (String, Vec<Result<String, String>>) {
@@ -891,6 +943,44 @@ fn parse_eye_directive(text: &str) -> Option<(String, Option<&'static str>, Opti
     Some((clean, em, inten, action))
 }
 
+fn run_external_tool_loop(
+    provider: &str,
+    prompt: &str,
+    history: &[Value],
+    model_id: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    let mut round_prompt = prompt.to_string();
+    let mut facts: Vec<String> = Vec::new();
+    for round in 0..4 {
+        let text = call_external(provider, &round_prompt, history, model_id)?;
+        let (cleaned, results) = parse_tool_directives(&text);
+        if results.is_empty() {
+            return Ok((cleaned, facts));
+        }
+        let mut round_facts = Vec::new();
+        for result in results {
+            match result {
+                Ok(msg) => round_facts.push(msg),
+                Err(err) => round_facts.push(format!("Ошибка инструмента: {}", err)),
+            }
+        }
+        facts.extend(round_facts.iter().cloned());
+        if round == 3 {
+            let mut tail = cleaned;
+            if tail.trim().is_empty() {
+                tail = "Достигнут лимит шагов инструментов.".to_string();
+            }
+            return Ok((tail, facts));
+        }
+        round_prompt = format!(
+            "{}\n\n[Результаты выполненных действий]\n{}\n\nЕсли задача выполнена — дай краткий итог без <tool>. Если нужно продолжить — вызови следующие <tool>.",
+            prompt,
+            round_facts.join("\n")
+        );
+    }
+    Ok((prompt.to_string(), facts))
+}
+
 fn call_external(
     provider: &str,
     prompt: &str,
@@ -1188,6 +1278,28 @@ mod tests {
         assert!(dir.join("index.html").is_file());
         let saved = fs::read_to_string(dir.join("index.html")).unwrap();
         assert!(saved.contains("Шаурма"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_tools_read_append_list_and_fetch_guard() {
+        let name = format!("uncanny_tools_selftest_{}", std::process::id());
+        let rel = format!("{}/note.txt", name);
+        let mk = execute_tool_value(&json!({"name":"mkdir","path":name})).unwrap();
+        assert!(mk.contains("создана") || mk.contains("существует"));
+        let wr = execute_tool_value(&json!({"name":"write_file","path":rel,"content":"Первая строка\n"})).unwrap();
+        assert!(wr.contains("сохранён"));
+        let ap = execute_tool_value(&json!({"name":"append_file","path":rel,"content":"Вторая строка"})).unwrap();
+        assert!(ap.contains("дополнен"));
+        let rd = execute_tool_value(&json!({"name":"read_file","path":rel})).unwrap();
+        assert!(rd.contains("Первая строка") && rd.contains("Вторая строка"));
+        let ls = execute_tool_value(&json!({"name":"list_dir","path":name})).unwrap();
+        assert!(ls.contains("note.txt"));
+        let bad = execute_tool_value(&json!({"name":"read_file","path":"../escape.txt"}));
+        assert!(bad.is_err());
+        let bad_url = execute_tool_value(&json!({"name":"fetch_url","url":"file:///C:/Windows/win.ini"}));
+        assert!(bad_url.is_err());
+        let dir = desktop_dir().unwrap().join(&name);
         let _ = fs::remove_dir_all(&dir);
     }
 
