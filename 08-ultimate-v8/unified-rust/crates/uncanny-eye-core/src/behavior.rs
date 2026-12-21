@@ -3,8 +3,16 @@
 use crate::math::{clamp, exp_approach, h2, Rng};
 use crate::types::{BehaviorModeId, EmotionId, EmotionProfile};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlinkKind {
+    Spontaneous,
+    Reflex,
+    Emotional,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BlinkTrigger {
+    pub kind: BlinkKind,
     pub depth: f32,
     pub slow: f32,
 }
@@ -34,10 +42,11 @@ pub struct BehaviorEngine {
     typing_until: f32,
     typing_x: f32,
     next_fixation: f32,
-    next_blink: f32,
+    next_spontaneous_blink: f32,
     /// Switches micro-restlessness of autonomous gaze on/off.
     pub micro_restless: bool,
-    pending_blink_at: f32,
+    emotional_blink_at: f32,
+    emotional_ready_at: f32,
     read_line: u8,
     read_pos: u8,
     read_steps: u8,
@@ -75,9 +84,10 @@ impl BehaviorEngine {
             typing_until: 0.0,
             typing_x: -0.22,
             next_fixation: 1.1,
-            next_blink: 2.6,
+            next_spontaneous_blink: 2.6,
             micro_restless: true,
-            pending_blink_at: -1.0,
+            emotional_blink_at: -1.0,
+            emotional_ready_at: 0.0,
             read_line: 0,
             read_pos: 0,
             read_steps: 7,
@@ -97,7 +107,7 @@ impl BehaviorEngine {
         time: f32,
         yaw: f32,
         pitch: f32,
-        mode: BehaviorModeId,
+        _mode: BehaviorModeId,
         _rng: &mut Rng,
     ) {
         let moved = h2(yaw - self.cursor_yaw, pitch - self.cursor_pitch);
@@ -114,8 +124,9 @@ impl BehaviorEngine {
     pub fn notice_typing(&mut self, time: f32, char_count: usize, rng: &mut Rng) {
         self.typing_until = time + 1.25;
         self.typing_x = clamp(-0.36 + char_count as f32 * 0.013, -0.36, 0.34);
-        if rng.next_f32() < 0.04 {
-            self.pending_blink_at = time + rng.range(0.06, 0.28);
+        if self.emotional_blink_at < 0.0 && time >= self.emotional_ready_at && rng.next_f32() < 0.04
+        {
+            self.schedule_emotional_blink(time, rng.range(0.06, 0.28));
         }
     }
 
@@ -125,8 +136,8 @@ impl BehaviorEngine {
         time: f32,
         yaw: f32,
         pitch: f32,
-        cur_yaw: f32,
-        cur_pitch: f32,
+        _cur_yaw: f32,
+        _cur_pitch: f32,
         duration: f32,
         label: &'static str,
         pin: bool,
@@ -142,11 +153,26 @@ impl BehaviorEngine {
         // cursor movement was re-triggering a blink on almost every stop.
     }
 
-    pub(crate) fn directed(&self) -> bool { self.manual_pinned || self.cursor_seen }
+    pub(crate) fn directed(&self) -> bool {
+        self.manual_pinned || self.cursor_seen
+    }
 
     pub fn clear_manual(&mut self) {
         self.manual_pinned = false;
         self.manual_until = 0.0;
+    }
+
+    fn schedule_emotional_blink(&mut self, time: f32, delay: f32) {
+        if self.emotional_blink_at < 0.0 && time >= self.emotional_ready_at {
+            self.emotional_blink_at = time + delay;
+        }
+    }
+
+    pub(crate) fn on_blink(&mut self, time: f32, kind: BlinkKind) {
+        if kind != BlinkKind::Spontaneous {
+            self.next_spontaneous_blink = self.next_spontaneous_blink.max(time + 1.8);
+        }
+        self.emotional_ready_at = time + 2.4;
     }
 
     pub fn on_mode_change(&mut self, time: f32, mode: BehaviorModeId) {
@@ -193,8 +219,7 @@ impl BehaviorEngine {
         cur_pitch: f32,
         rng: &mut Rng,
     ) {
-        self.pending_blink_at = -1.0;
-        self.next_blink = time + 2.0;
+        self.emotional_blink_at = -1.0;
         self.rem_burst_until = 0.0;
         if !self.manual_pinned {
             self.manual_until = 0.0;
@@ -252,7 +277,7 @@ impl BehaviorEngine {
                     false,
                     rng,
                 );
-                self.pending_blink_at = time + 0.26;
+                self.schedule_emotional_blink(time, 0.26);
             }
             EmotionId::Love => {
                 let ty = if self.cursor_seen {
@@ -271,6 +296,7 @@ impl BehaviorEngine {
                     false,
                     rng,
                 );
+                self.schedule_emotional_blink(time, rng.range(0.7, 1.2));
             }
             EmotionId::StronglyInLove => {
                 let ty = if self.cursor_seen {
@@ -289,6 +315,7 @@ impl BehaviorEngine {
                     false,
                     rng,
                 );
+                self.schedule_emotional_blink(time, rng.range(0.6, 1.1));
             }
             EmotionId::Sadness => {
                 let ty = rng.gauss() * 0.14;
@@ -329,7 +356,17 @@ impl BehaviorEngine {
                 } else {
                     (cur_yaw + 0.22).clamp(-0.45, 0.45)
                 };
-                self.look_at(time, ty, 0.02, cur_yaw, cur_pitch, 1.7, "изучает движение", false, rng);
+                self.look_at(
+                    time,
+                    ty,
+                    0.02,
+                    cur_yaw,
+                    cur_pitch,
+                    1.7,
+                    "изучает движение",
+                    false,
+                    rng,
+                );
             }
             EmotionId::Suspicion => {
                 let ty = if self.cursor_seen {
@@ -337,20 +374,39 @@ impl BehaviorEngine {
                 } else {
                     -0.12
                 };
-                self.look_at(time, ty, -0.04, cur_yaw, cur_pitch, 2.0, "наблюдает с подозрением", false, rng);
+                self.look_at(
+                    time,
+                    ty,
+                    -0.04,
+                    cur_yaw,
+                    cur_pitch,
+                    2.0,
+                    "наблюдает с подозрением",
+                    false,
+                    rng,
+                );
             }
             EmotionId::Awe => {
-                self.look_at(time, 0.0, -0.10, cur_yaw, cur_pitch, 3.4, "смотрит с восторгом", false, rng);
+                self.look_at(
+                    time,
+                    0.0,
+                    -0.10,
+                    cur_yaw,
+                    cur_pitch,
+                    3.4,
+                    "смотрит с восторгом",
+                    false,
+                    rng,
+                );
             }
         }
-        self.next_blink = self.next_blink.min(time + rng.range(1.4, 4.8));
     }
 
     pub fn is_in_rem_burst(&self, time: f32) -> bool {
         time < self.rem_burst_until
     }
 
-    fn schedule_next_blink(
+    fn schedule_next_spontaneous_blink(
         &mut self,
         time: f32,
         profile: &EmotionProfile,
@@ -362,7 +418,7 @@ impl BehaviorEngine {
         let rate = blink_rate.max(0.08);
         let skew = 1.15 + organicity * 0.8;
         let span = (a + (b - a) * rng.next_f32().powf(skew)) / rate;
-        self.next_blink = time + clamp(span, 0.45, 42.0);
+        self.next_spontaneous_blink = time + clamp(span, 0.45, 42.0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -428,12 +484,13 @@ impl BehaviorEngine {
         let restless_scale = if self.micro_restless { 1.0 } else { 0.55 };
         let restlessness =
             (profile.restlessness * restless_scale * (0.45 + organicity * 0.8)).max(0.18);
-        self.next_fixation = time + base_delay / restlessness;
+        let distance = h2(self.target_yaw - cur_yaw, self.target_pitch - cur_pitch);
+        self.next_fixation = time + base_delay / restlessness + distance * 0.18;
 
         if h2(self.target_yaw - cur_yaw, self.target_pitch - cur_pitch) > 0.46
             && rng.next_f32() < 0.34 * organicity
         {
-            self.pending_blink_at = time + rng.range(0.08, 0.24);
+            self.schedule_emotional_blink(time, rng.range(0.08, 0.24));
         }
     }
 
@@ -518,7 +575,7 @@ impl BehaviorEngine {
                         self.read_line = (self.read_line + 1) % 6;
                         self.read_steps = rng.range(6.0, 10.0).round() as u8;
                         if rng.next_f32() < 0.65 {
-                            self.pending_blink_at = time + 0.04;
+                            self.schedule_emotional_blink(time, 0.04);
                         }
                         self.read_next = time + rng.range(0.28, 0.52);
                     } else {
@@ -581,7 +638,7 @@ impl BehaviorEngine {
                     EmotionId::StronglyInLove => "очарованно следит за вами",
                     _ => "следит за курсором",
                 };
-                self.next_fixation = time + rng.range(0.4, 1.3);
+                self.next_fixation = time + 0.65;
             } else if time >= self.next_fixation {
                 self.pick_autonomous_fixation(
                     time, cur_yaw, cur_pitch, emotion, profile, organicity, rng,
@@ -590,35 +647,45 @@ impl BehaviorEngine {
             }
         }
 
-
         let mut trigger_blink = None;
-        if self.pending_blink_at > 0.0 && time >= self.pending_blink_at {
-            self.pending_blink_at = -1.0;
-            if sleep_factor < 0.5 && !is_frozen {
-                trigger_blink = Some(BlinkTrigger {
-                    depth: 1.0,
-                    slow: 0.92,
-                });
-            }
+        if self.emotional_blink_at > 0.0
+            && time >= self.emotional_blink_at
+            && time >= self.emotional_ready_at
+            && blink_idle
+            && sleep_factor < 0.5
+            && !is_frozen
+        {
+            self.emotional_blink_at = -1.0;
+            trigger_blink = Some(BlinkTrigger {
+                kind: BlinkKind::Emotional,
+                depth: 1.0,
+                slow: if matches!(emotion, EmotionId::Love | EmotionId::StronglyInLove) {
+                    1.25
+                } else {
+                    0.92
+                },
+            });
         } else if autonomous
             && blink_rate > 0.01
             && blink_idle
             && sleep_factor < 0.5
             && !is_frozen
-            && time >= self.next_blink
+            && time >= self.next_spontaneous_blink
         {
             let partial = rng.next_f32() < 0.16 * organicity;
             trigger_blink = Some(BlinkTrigger {
+                kind: BlinkKind::Spontaneous,
                 depth: if partial { rng.range(0.55, 0.84) } else { 1.0 },
                 slow: rng.range(0.84, 1.24),
             });
-            self.schedule_next_blink(time, profile, blink_rate, organicity, rng);
+            self.schedule_next_spontaneous_blink(time, profile, blink_rate, organicity, rng);
         }
 
         BehaviorDecision {
             target_yaw: self.target_yaw,
             target_pitch: self.target_pitch,
-            trigger_blink,            did_saccade,
+            trigger_blink,
+            did_saccade,
         }
     }
 }

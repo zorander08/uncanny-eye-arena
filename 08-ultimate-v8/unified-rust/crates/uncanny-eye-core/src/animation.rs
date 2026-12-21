@@ -3,7 +3,7 @@
 
 use core::f32::consts::TAU;
 
-use crate::behavior::BehaviorEngine;
+use crate::behavior::{BehaviorEngine, BlinkKind};
 use crate::config::EyeConfig;
 use crate::emotions::{desired_profile, EmotionEngine};
 use crate::math::{clamp, exp_approach, lerp, smoother, Rng};
@@ -53,13 +53,23 @@ pub struct AnimationEngine {
     blink_opening: f32,
     blink_depth: f32,
     blink_lid: f32,
+    blink_kind: BlinkKind,
+    blink_ready_at: f32,
+    reflex_ready_at: f32,
     queued_blinks: u8,
     queued_slow: f32,
+    queued_depth: f32,
+    queued_kind: BlinkKind,
 
     drift_x: f32,
     drift_y: f32,
+    drift_goal_x: f32,
+    drift_goal_y: f32,
+    next_drift: f32,
     micro_x: f32,
     micro_y: f32,
+    micro_goal_x: f32,
+    micro_goal_y: f32,
     next_micro: f32,
 
     boot_start: f32,
@@ -105,12 +115,22 @@ impl AnimationEngine {
             blink_opening: 0.21,
             blink_depth: 1.0,
             blink_lid: 1.0,
+            blink_kind: BlinkKind::Spontaneous,
+            blink_ready_at: 0.0,
+            reflex_ready_at: 0.0,
             queued_blinks: 0,
             queued_slow: 1.0,
+            queued_depth: 1.0,
+            queued_kind: BlinkKind::Emotional,
             drift_x: 0.0,
             drift_y: 0.0,
+            drift_goal_x: 0.0,
+            drift_goal_y: 0.0,
+            next_drift: 0.0,
             micro_x: 0.0,
             micro_y: 0.0,
+            micro_goal_x: 0.0,
+            micro_goal_y: 0.0,
             next_micro: 0.45,
             boot_start: 0.0,
             booted: false,
@@ -128,6 +148,8 @@ impl AnimationEngine {
         self.blink_t = 0.0;
         self.blink_lid = 1.0;
         self.queued_blinks = 0;
+        self.blink_ready_at = self.time;
+        self.reflex_ready_at = self.time;
         self.sleep = 0.0;
         self.flinch = 0.0;
         self.arousal = 0.0;
@@ -154,14 +176,43 @@ impl AnimationEngine {
         if self.blink_phase != BlinkPhase::Idle {
             self.queued_blinks = (self.queued_blinks + 1).min(2);
             self.queued_slow = slow;
+            self.queued_depth = clamp(depth, 0.0, 1.0);
+            self.queued_kind = BlinkKind::Emotional;
             return;
         }
-        let s = slow * self.emotions.current.blink_slow * rng.range(0.84, 1.20);
+        self.start_blink(BlinkKind::Emotional, depth, slow, rng);
+    }
+
+    pub fn active_blink_kind(&self) -> Option<BlinkKind> {
+        (self.blink_phase != BlinkPhase::Idle).then_some(self.blink_kind)
+    }
+
+    pub fn reflex_blink(&mut self, depth: f32, rng: &mut Rng) {
+        if self.time < self.reflex_ready_at || self.blink_phase != BlinkPhase::Idle {
+            return;
+        }
+        self.reflex_ready_at = self.time + 0.75;
+        self.start_blink(BlinkKind::Reflex, depth, 0.72, rng);
+    }
+
+    fn start_blink(&mut self, kind: BlinkKind, depth: f32, slow: f32, rng: &mut Rng) {
+        self.blink_kind = kind;
+        let s = clamp(slow, 0.2, 4.0)
+            * if kind == BlinkKind::Reflex {
+                1.0
+            } else {
+                self.emotions.current.blink_slow
+            }
+            * rng.range(0.84, 1.20);
         self.blink_phase = BlinkPhase::Closing;
         self.blink_t = 0.0;
         self.blink_depth = clamp(depth, 0.0, 1.0);
-        self.blink_closing = rng.range(0.06, 0.10) * s.sqrt();
-        let extra = if self.emotions.target == EmotionId::Sleepy && rng.next_f32() < 0.34 {
+        self.blink_closing =
+            rng.range(0.06, 0.10) * s.sqrt() * if kind == BlinkKind::Reflex { 0.7 } else { 1.0 };
+        let extra = if kind != BlinkKind::Reflex
+            && self.emotions.target == EmotionId::Sleepy
+            && rng.next_f32() < 0.34
+        {
             rng.range(0.24, 0.92)
         } else {
             0.0
@@ -169,12 +220,15 @@ impl AnimationEngine {
         self.blink_hold = rng.range(0.014, 0.06) * s + extra;
         self.blink_opening = rng.range(0.14, 0.26) * s;
         self.blink_count += 1;
+        self.behavior.on_blink(self.time, kind);
     }
 
     pub fn double_blink(&mut self, rng: &mut Rng) {
         self.blink(1.0, 0.85, rng);
         self.queued_blinks = self.queued_blinks.max(1);
         self.queued_slow = 0.85;
+        self.queued_depth = 1.0;
+        self.queued_kind = BlinkKind::Emotional;
     }
 
     pub fn flinch_stimulus(&mut self, amount: f32, arousal_boost: f32) {
@@ -254,6 +308,13 @@ impl AnimationEngine {
         let dt = clamp(dt_raw, 0.001, 0.05) * clamp(config.speed, 0.15, 3.0);
         self.time += dt;
         let t = self.time;
+        if self.blink_phase == BlinkPhase::Idle
+            && self.queued_blinks > 0
+            && t >= self.blink_ready_at
+        {
+            self.queued_blinks -= 1;
+            self.start_blink(self.queued_kind, self.queued_depth, self.queued_slow, rng);
+        }
 
         let m = config.motion;
         self.emotions.motion = m;
@@ -275,7 +336,7 @@ impl AnimationEngine {
         self.sleep = exp_approach(
             self.sleep,
             if is_dream {
-                0.12 * self.emotions.intensity
+                0.12 * self.emotions.expressed_intensity
             } else {
                 0.0
             },
@@ -309,17 +370,21 @@ impl AnimationEngine {
             config.blink_rate * m.autoBlink * life,
             config.organicity,
             is_frozen,
-            self.blink_phase == BlinkPhase::Idle,
+            self.blink_phase == BlinkPhase::Idle
+                && t >= self.blink_ready_at
+                && self.queued_blinks == 0,
             self.sleep,
             rng,
         );
 
         if let Some(tb) = decision.trigger_blink {
             if m.autoBlink > 0.0 && life > 0.0 && m.blinkDepth > 0.0 {
-                self.blink(tb.depth * m.blinkDepth, tb.slow, rng);
+                self.start_blink(tb.kind, tb.depth * m.blinkDepth, tb.slow, rng);
                 if tb.depth >= 0.95 && rng.next_f32() < m.double {
                     self.queued_blinks = 1;
                     self.queued_slow = 0.88;
+                    self.queued_depth = tb.depth * m.blinkDepth;
+                    self.queued_kind = tb.kind;
                 }
             }
         }
@@ -331,9 +396,14 @@ impl AnimationEngine {
         } else {
             480.0
         } * sm_inv;
+        let distance = crate::math::h2(
+            decision.target_yaw - self.yaw,
+            decision.target_pitch - self.pitch,
+        );
         let k = base_stiff * clamp(profile.saccade_speed, 0.25, 2.8) * m.gazeK / 480.0
             * m.saccadeSpeed
-            / m.gazeM;
+            / m.gazeM
+            / (1.0 + distance * 0.45);
         let damping = (m.gazeD / 40.0 / m.gazeM.sqrt()).max(0.62)
             * 2.0
             * k.sqrt()
@@ -368,15 +438,30 @@ impl AnimationEngine {
         // Fixational drift & microsaccades
         let org = config.organicity;
         let jit = (0.01 * org + profile.gaze_jitter * 0.03) * life * m.restless;
-        self.drift_x = exp_approach(self.drift_x, rng.gauss() * jit, dt, 0.55);
-        self.drift_y = exp_approach(self.drift_y, rng.gauss() * jit * 0.78, dt, 0.55);
-        if t >= self.next_micro {
-            self.micro_x = rng.gauss() * jit * 1.1;
-            self.micro_y = rng.gauss() * jit * 0.82;
-            self.next_micro = t + rng.range(0.24, 1.55) / (0.6 + profile.gaze_jitter * 2.1);
+        if t >= self.next_drift {
+            self.drift_goal_x = clamp(self.drift_goal_x + rng.gauss() * jit * 0.4, -jit, jit);
+            self.drift_goal_y = clamp(
+                self.drift_goal_y + rng.gauss() * jit * 0.3,
+                -jit * 0.78,
+                jit * 0.78,
+            );
+            self.next_drift = t + rng.range(0.10, 0.24);
         }
-        self.micro_x = exp_approach(self.micro_x, 0.0, dt, 0.42);
-        self.micro_y = exp_approach(self.micro_y, 0.0, dt, 0.42);
+        let gaze_speed = crate::math::h2(self.vel_yaw, self.vel_pitch);
+        let fixation = clamp(1.0 - gaze_speed / 0.8, 0.0, 1.0);
+        self.drift_x = exp_approach(self.drift_x, self.drift_goal_x * fixation, dt, 0.35);
+        self.drift_y = exp_approach(self.drift_y, self.drift_goal_y * fixation, dt, 0.35);
+        if decision.did_saccade || gaze_speed > 0.8 {
+            self.next_micro = self.next_micro.max(t + 0.18);
+        } else if t >= self.next_micro {
+            self.micro_goal_x = -self.drift_x * 0.65 + rng.gauss() * jit * 0.55;
+            self.micro_goal_y = -self.drift_y * 0.65 + rng.gauss() * jit * 0.4;
+            self.next_micro = t + rng.range(0.35, 1.65) / (0.6 + profile.gaze_jitter * 1.4);
+        }
+        self.micro_x = exp_approach(self.micro_x, self.micro_goal_x * fixation, dt, 0.025);
+        self.micro_y = exp_approach(self.micro_y, self.micro_goal_y * fixation, dt, 0.025);
+        self.micro_goal_x = exp_approach(self.micro_goal_x, 0.0, dt, 0.42);
+        self.micro_goal_y = exp_approach(self.micro_goal_y, 0.0, dt, 0.42);
 
         // Blink envelope
         let mut did_blink_peak = false;
@@ -407,11 +492,7 @@ impl AnimationEngine {
                 if p >= 1.0 {
                     self.blink_phase = BlinkPhase::Idle;
                     self.blink_lid = 1.0;
-                    if self.queued_blinks > 0 {
-                        self.queued_blinks -= 1;
-                        let qs = self.queued_slow;
-                        self.blink(self.blink_depth, qs, rng);
-                    }
+                    self.blink_ready_at = t + if self.queued_blinks > 0 { 0.10 } else { 0.30 };
                 }
             }
         }
@@ -444,9 +525,9 @@ impl AnimationEngine {
         let upper_cap = lerp(0.74, max_love, love_w);
         self.pupil_goal = exp_approach(self.pupil_goal, target_pupil, dt, 0.09);
         let pupil_tau = if self.pupil_goal < self.pupil {
-            0.20
+            0.18
         } else {
-            0.46
+            0.32
         };
         self.pupil = exp_approach(
             self.pupil,
@@ -509,7 +590,10 @@ impl AnimationEngine {
             m.breath * life * (self.breath_phase + (self.breath_phase * 0.17).sin() * 1.3).sin();
 
         tears.clone_from(&self.tears);
-        profile.aperture_open += breath * 0.012;
+        let lid_follow = -self.pitch * 0.035 * life;
+        profile.aperture_open += breath * 0.012 + lid_follow;
+        profile.brow_lift += breath * 0.006 + lid_follow * 0.3 - (1.0 - self.blink_lid) * 0.008;
+        profile.lower_lift += breath * 0.002;
         let pose = EyePose {
             time: t,
             yaw: self.yaw + self.drift_x + self.micro_x + tremor_x * 1.4,
@@ -528,7 +612,7 @@ impl AnimationEngine {
             pulse_phase: self.pulse_phase,
             tremor_x,
             tremor_y,
-            intensity: self.emotions.intensity,
+            intensity: self.emotions.expressed_intensity,
         };
         (pose, decayed)
     }

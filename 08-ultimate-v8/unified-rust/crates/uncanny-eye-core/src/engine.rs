@@ -199,7 +199,7 @@ impl EyeEngine {
 
     pub fn poke(&mut self) {
         self.animation.flinch_stimulus(1.0, 0.95);
-        self.animation.blink(1.0, 0.72, &mut self.rng);
+        self.animation.reflex_blink(1.0, &mut self.rng);
         self.animation.emotions.pulse(EmotionId::Shock, 0.82, 0.85);
         self.animation.behavior.activity = "отшатнулся от касания";
     }

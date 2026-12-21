@@ -706,6 +706,8 @@ pub struct EmotionEngine {
     velocity: [f32; 19],
     pub target: EmotionId,
     pub intensity: f32,
+    pub expressed_intensity: f32,
+    intensity_velocity: f32,
     pub current: EmotionProfile,
     pub freeze_remaining: f32,
     pulse_emotion: Option<EmotionId>,
@@ -730,6 +732,8 @@ impl EmotionEngine {
             velocity: [0.0; 19],
             target: EmotionId::Neutral,
             intensity: 0.9,
+            expressed_intensity: 0.9,
+            intensity_velocity: 0.0,
             current: emotion_profile(EmotionId::Neutral),
             freeze_remaining: 0.0,
             pulse_emotion: None,
@@ -784,6 +788,8 @@ impl EmotionEngine {
 
     pub fn snap_to_target(&mut self) {
         self.velocity = [0.0; 19];
+        self.expressed_intensity = self.intensity;
+        self.intensity_velocity = 0.0;
         self.elapsed = 10.0;
         self.current = desired_profile(self.target, self.intensity, None, 0.0);
         self.freeze_remaining = 0.0;
@@ -845,10 +851,24 @@ impl EmotionEngine {
 
         let (eff_target, eff_intensity) =
             self.preview_target.unwrap_or((self.target, self.intensity));
+        // A shared critically damped drive preserves momentum on rapid retargets.
+        let intensity_tau = if eff_intensity > self.expressed_intensity {
+            0.10
+        } else {
+            0.22
+        } * clamp(smoothness, 0.35, 2.5)
+            * (m.duration / 480.0)
+            / m.rate;
+        let omega = 2.0 / intensity_tau.max(0.025);
+        let offset = self.expressed_intensity - eff_intensity;
+        let travel = (self.intensity_velocity + omega * offset) * dt;
+        let decay = (-omega * dt).exp();
+        self.intensity_velocity = (self.intensity_velocity - omega * travel) * decay;
+        self.expressed_intensity = (eff_intensity + (offset + travel) * decay).clamp(0.0, 1.0);
         let meta = emotion_profile(eff_target);
         let d = desired_profile(
             eff_target,
-            eff_intensity,
+            self.expressed_intensity,
             self.pulse_emotion,
             self.pulse_strength,
         );
@@ -954,7 +974,9 @@ impl EmotionEngine {
         c.gaze_bias_y = exp_approach(c.gaze_bias_y, d.gaze_bias_y, dt, slow);
         c.gaze_jitter = exp_approach(c.gaze_jitter, d.gaze_jitter, dt, tau);
         c.cilia_flare = exp_approach(c.cilia_flare, d.cilia_flare, dt, fast);
-        c.blink_interval = d.blink_interval;
+        for i in 0..2 {
+            c.blink_interval[i] = exp_approach(c.blink_interval[i], d.blink_interval[i], dt, slow);
+        }
         c.exit_tau = meta.exit_tau;
 
         for i in 0..3 {
