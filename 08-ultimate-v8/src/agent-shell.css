@@ -889,4 +889,22 @@
 .agent-msg:hover .agent-bubble { color: #f2f7ff; }
 .agent-msg:hover .agent-avatar { opacity: .95; }
 
+/* Subtle living status: animated waveform + gentle status dot pulse. */
+.agent-eye-fps svg {
+  animation: agentWave 2.6s ease-in-out infinite;
+  transform-origin: center;
+}
+@keyframes agentWave {
+  0%, 100% { opacity: .62; transform: scaleY(.72); }
+  50% { opacity: 1; transform: scaleY(1); }
+}
+.agent-topbar .agent-status::before {
+  animation: agentReadyPulse 3.2s ease-in-out infinite;
+}
+@keyframes agentReadyPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(105, 204, 171, 0.20); }
+  50% { box-shadow: 0 0 0 4px rgba(105, 204, 171, 0.04); }
+}
+.agent-eye-fps strong { transition: color .35s ease; }
+
 @media(prefers-reduced-motion:reduce){.agent-shell *{animation:none!important;transition:none!important}}
