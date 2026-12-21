@@ -557,7 +557,11 @@ export function AgentShell() {
     stopReading();
     holdUntilRef.current = 0;
     setToast(null);
-    ctrlRef.current?.setEmotion('neutral', { intensity: 0.78 });
+    const ctrl = ctrlRef.current;
+    ctrl?.setEmotion('neutral', { intensity: 0.78 });
+    // Fresh session: relaxed open gaze toward the user, not locked down at
+    // the auto-focused empty composer.
+    ctrl?.setTarget(0, -0.06, { duration: 0.32 });
     setStatus('Новая сессия');
     promptRef.current?.focus();
   }, [stopReading]);
@@ -998,7 +1002,11 @@ export function AgentShell() {
                 setPrompt(e.target.value);
                 lookAtElement(promptRef.current, 900);
               }}
-              onFocus={() => lookAtElement(promptRef.current, 650)}
+              onFocus={() => {
+                // Only look down at the composer while there is text to read;
+                // an empty auto-focused prompt must not roll the big eye down.
+                if (prompt.trim()) lookAtElement(promptRef.current, 650);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
