@@ -275,6 +275,12 @@ export function AgentShell() {
   const [controller, setController] = useState<EyeController | null>(null);
   const [config, setConfig] = useState<EyeConfig | null>(null);
   const [telemetry, setTelemetry] = useState<EyeTelemetry | null>(null);
+  const onEyeTelemetry = useCallback((t: EyeTelemetry) => {
+    setTelemetry((prev) => {
+      if (prev && Math.round(prev.fps || 0) === Math.round(t.fps || 0)) return prev;
+      return t;
+    });
+  }, []);
   const [initError, setInitError] = useState<string | null>(null);
   const [workspace] = useState(loadWorkspace);
   const [compact, setCompact] = useState(false);
@@ -903,7 +909,7 @@ export function AgentShell() {
             {controller ? (
               <EyeCanvas
                 controller={controller}
-                onTelemetry={setTelemetry}
+                onTelemetry={onEyeTelemetry}
                 useAtlas
                 auto180Hz={!!config?.motion.adaptive}
                 transparent
