@@ -21,14 +21,22 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
     }
 
     // Explicit desktop commands are executed for real in Rust and never handed
-    // to the model to merely pretend about. This also works offline.
-    if let Some(tool) = infer_tool_from_prompt(clean) {
-        let result = execute_tool_value(&tool).unwrap_or_else(|e| format!("Не удалось выполнить действие: {}", e));
-        let intro = match tool["name"].as_str().unwrap_or("") {
-            "list_desktop" => "Смотрю рабочий стол:",
-            _ => "Выполняю на рабочем столе:",
+    // to the model to merely pretend about. This also works offline and supports
+    // compound tasks (e.g. create a folder and put a landing page inside it).
+    if let Some(tools) = infer_tools_from_prompt(clean) {
+        let mut facts: Vec<String> = Vec::new();
+        for tool in &tools {
+            match execute_tool_value(tool) {
+                Ok(msg) => facts.push(msg),
+                Err(e) => facts.push(format!("Не удалось выполнить действие: {}", e)),
+            }
+        }
+        let intro = if tools.iter().any(|t| t["name"] == "list_desktop") {
+            "Смотрю рабочий стол:"
+        } else {
+            "Выполняю на рабочем столе:"
         };
-        let output = format!("{}\n\n{}", intro, result);
+        let output = format!("{}\n\n{}", intro, facts.join("\n"));
         let em = requested_emotion(clean).unwrap_or("focus");
         return Ok(json!({
             "output": output,
@@ -68,19 +76,22 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
             Some((clean_text, em, inten, act)) => (clean_text, em, inten, act),
             None => (text.clone(), None, None, None),
         };
-        let (clean_text, tool_result) = parse_tool_directive(&after_eye);
+        let (clean_text, tool_results) = parse_tool_directives(&after_eye);
         let em = forced.or(d_em);
         let inten = match (forced, em) {
             (Some(_), Some("love" | "strongly-in-love")) => 1.0,
             _ => d_int.unwrap_or(0.86),
         };
-        if let Some(res) = tool_result {
-            let fact = match res {
-                Ok(msg) => msg,
-                Err(err) => format!("Не удалось выполнить действие: {}", err),
-            };
+        if !tool_results.is_empty() {
+            let facts: Vec<String> = tool_results
+                .into_iter()
+                .map(|res| match res {
+                    Ok(msg) => msg,
+                    Err(err) => format!("Не удалось выполнить действие: {}", err),
+                })
+                .collect();
             let base = if clean_text.is_empty() { "Готово.".to_string() } else { clean_text };
-            (format!("{}\n\n{}", base, fact), em, inten, d_act, p)
+            (format!("{}\n\n{}", base, facts.join("\n")), em, inten, d_act, p)
         } else if forced.is_some() || (is_builtin_command(clean) && clean.chars().count() <= 180) {
             let (b_text, b_em, b_amp, b_act) = builtin_reply(clean);
             (b_text, b_em, b_amp, b_act, p)
@@ -558,19 +569,27 @@ fn execute_tool_value(value: &Value) -> Result<String, String> {
     }
 }
 
+fn parse_tool_directives(text: &str) -> (String, Vec<Result<String, String>>) {
+    let mut cleaned = text.to_string();
+    let mut results = Vec::new();
+    loop {
+        let Some(start) = cleaned.find("<tool>") else { break; };
+        let Some(end_rel) = cleaned[start + 6..].find("</tool>") else { break; };
+        let inner = cleaned[start + 6..start + 6 + end_rel].trim().to_string();
+        cleaned = format!("{}{}", &cleaned[..start], &cleaned[start + 6 + end_rel + 7..]).trim().to_string();
+        let result = serde_json::from_str::<Value>(&inner)
+            .map_err(|e| format!("некорректная команда: {}", e))
+            .and_then(|value| execute_tool_value(&value));
+        results.push(result);
+    }
+    (cleaned, results)
+}
+
+#[cfg(test)]
 fn parse_tool_directive(text: &str) -> (String, Option<Result<String, String>>) {
-    let Some(start) = text.find("<tool>") else {
-        return (text.to_string(), None);
-    };
-    let Some(end_rel) = text[start + 6..].find("</tool>") else {
-        return (text.to_string(), None);
-    };
-    let inner = text[start + 6..start + 6 + end_rel].trim();
-    let cleaned = format!("{}{}", &text[..start], &text[start + 6 + end_rel + 7..]).trim().to_string();
-    let result = serde_json::from_str::<Value>(inner)
-        .map_err(|e| format!("некорректная команда: {}", e))
-        .and_then(|value| execute_tool_value(&value));
-    (cleaned, Some(result))
+    let (cleaned, results) = parse_tool_directives(text);
+    let first = results.into_iter().next();
+    (cleaned, first)
 }
 
 fn extract_name(prompt: &str, keywords: &[&str]) -> Option<String> {
@@ -637,7 +656,111 @@ fn extract_content(prompt: &str) -> Option<String> {
     None
 }
 
-fn infer_tool_from_prompt(prompt: &str) -> Option<Value> {
+fn extract_folder_name(prompt: &str) -> Option<String> {
+    extract_name(prompt, &["в папке", "в папку", "в каталоге", "папку", "папка", "папки", "каталог", "folder"])
+}
+
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn landing_title(prompt: &str) -> String {
+    let lower = prompt.to_lowercase();
+    let mut topic = String::new();
+    for kw in ["для компании", "для фирмы", "для бизнеса", "для кафе", "для"] {
+        if let Some(pos) = lower.find(kw) {
+            let rest = prompt[pos + kw.len()..].trim();
+            let cut = rest
+                .find(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '\n'))
+                .map(|i| &rest[..i])
+                .unwrap_or(rest);
+            let cut = cut
+                .split(" на рабочем")
+                .next()
+                .unwrap_or(cut)
+                .split(" в папке")
+                .next()
+                .unwrap_or(cut)
+                .trim();
+            if !cut.is_empty() {
+                topic = cut.to_string();
+                break;
+            }
+        }
+    }
+    let l = topic.to_lowercase();
+    if l.contains("шаурм") {
+        "Шаурма".to_string()
+    } else if l.contains("коф") {
+        "Кофейня".to_string()
+    } else if l.contains("пицц") {
+        "Пицца".to_string()
+    } else if topic.is_empty() {
+        "Ваш бизнес".to_string()
+    } else {
+        let mut chars = topic.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => topic,
+        }
+    }
+}
+
+fn generate_landing_html(prompt: &str) -> String {
+    let title = escape_html(&landing_title(prompt));
+    let template = r##"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} — лучший выбор рядом с домом</title>
+<style>
+:root{--bg:#14110e;--card:#1f1a15;--ink:#fff7ec;--muted:#c9b8a4;--accent:#ff8a3d;--accent2:#ffd166}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+a{color:inherit}.wrap{max-width:1080px;margin:0 auto;padding:0 22px}
+header{position:sticky;top:0;z-index:10;background:rgba(20,17,14,.88);backdrop-filter:blur(10px);border-bottom:1px solid #2c241d}
+.nav{display:flex;align-items:center;justify-content:space-between;height:68px;gap:18px}
+.logo{font-weight:800;font-size:20px;letter-spacing:.04em}.logo span{color:var(--accent)}
+.nav nav{display:flex;gap:22px;font-size:14px;color:var(--muted)}.nav a{text-decoration:none}.nav a:hover{color:var(--ink)}
+.btn{display:inline-flex;align-items:center;justify-content:center;padding:13px 22px;border-radius:999px;background:var(--accent);color:#1b120a;font-weight:700;text-decoration:none;border:0;cursor:pointer}
+.hero{padding:88px 0 70px;display:grid;grid-template-columns:1.15fr .85fr;gap:44px;align-items:center}
+.kicker{color:var(--accent2);font-weight:700;letter-spacing:.12em;text-transform:uppercase;font-size:12px;margin-bottom:14px}
+h1{font-size:clamp(38px,6vw,68px);line-height:1.02;margin:0 0 18px;letter-spacing:-.03em}
+h1 em{font-style:normal;color:var(--accent)}.lead{font-size:18px;color:var(--muted);max-width:560px;margin:0 0 28px}
+.actions{display:flex;gap:12px;flex-wrap:wrap}.btn.ghost{background:transparent;color:var(--ink);border:1px solid #4a3a2d}
+.hero-card{background:linear-gradient(145deg,#2a2017,#17130f);border:1px solid #3b2e22;border-radius:28px;padding:28px;box-shadow:0 24px 60px rgba(0,0,0,.35)}
+.hero-card h3{margin:0 0 14px;font-size:20px}.hero-card ul{margin:0;padding:0;list-style:none;display:grid;gap:11px;color:var(--muted)}
+.hero-card li{display:flex;justify-content:space-between;border-bottom:1px dashed #3d3024;padding-bottom:10px}.hero-card li:last-child{border:0;padding:0}
+.features{padding:26px 0 74px;display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{background:var(--card);border:1px solid #2f261d;border-radius:20px;padding:24px}.card h3{margin:0 0 8px;font-size:19px}.card p{margin:0;color:var(--muted);font-size:15px}
+.cta{margin:0 0 70px;padding:36px;border-radius:26px;background:linear-gradient(120deg,#3a2412,#261a10);border:1px solid #55391f;display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap}
+.cta h2{margin:0 0 6px;font-size:28px}.cta p{margin:0;color:var(--muted)}
+footer{border-top:1px solid #2c241d;padding:26px 0;color:var(--muted);font-size:14px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
+@media(max-width:760px){.hero{grid-template-columns:1fr;padding-top:54px}.features{grid-template-columns:1fr}.nav nav{display:none}}
+</style>
+</head>
+<body>
+<header><div class="wrap nav"><div class="logo">{{TITLE}}<span>.</span></div><nav><a href="#menu">Меню</a><a href="#about">О нас</a><a href="#contact">Контакты</a></nav><a class="btn" href="#contact">Заказать</a></div></header>
+<main class="wrap">
+<section class="hero">
+<div><div class="kicker">Свежесть каждый день</div><h1>Лучшая <em>{{TITLE}}</em> в вашем районе</h1><p class="lead">Готовим из свежих продуктов, быстро и с любовью. Заходите к нам или заказывайте доставку — вкусно, сытно и по-честному.</p><div class="actions"><a class="btn" href="#contact">Сделать заказ</a><a class="btn ghost" href="#menu">Смотреть меню</a></div></div>
+<div class="hero-card"><h3>Почему выбирают нас</h3><ul><li><span>Свежие продукты</span><b>100%</b></li><li><span>Готовим при вас</span><b>5–10 мин</b></li><li><span>Доставка по району</span><b>от 30 мин</b></li><li><span>Оценка гостей</span><b>4.9 ★</b></li></ul></div>
+</section>
+<section class="features" id="menu"><div class="card"><h3>Фирменные блюда</h3><p>Классические рецепты и авторские сочетания — есть из чего выбрать.</p></div><div class="card"><h3>Быстрая доставка</h3><p>Привезём горячий заказ прямо к двери. Упаковка сохраняет тепло.</p></div><div class="card"><h3>Уютное место</h3><p>Заходите всей семьёй или с друзьями. Мы рады каждому гостю.</p></div></section>
+<section class="cta" id="about"><div><h2>Хотите попробовать?</h2><p>Оставьте заказ или позвоните — подскажем, что выбрать.</p></div><a class="btn" href="#contact">Заказать сейчас</a></section>
+</main>
+<footer class="wrap" id="contact"><span>© 2026 {{TITLE}}. Все права защищены.</span><span>Телефон: +7 (900) 000-00-00</span></footer>
+</body>
+</html>
+"##;
+    template.replace("{{TITLE}}", &title)
+}
+
+fn infer_tools_from_prompt(prompt: &str) -> Option<Vec<Value>> {
     let lower = prompt.to_lowercase();
     let on_desktop = lower.contains("рабоч") && (lower.contains("стол") || lower.contains("desktop"));
     if !on_desktop {
@@ -645,24 +768,80 @@ fn infer_tool_from_prompt(prompt: &str) -> Option<Value> {
     }
     let list_words = ["покажи", "список", "что на", "что там", "посмотри", "перечисли"];
     if list_words.iter().any(|w| lower.contains(w)) {
-        return Some(json!({"name": "list_desktop"}));
+        return Some(vec![json!({"name": "list_desktop"})]);
     }
-    let create_words = ["создай", "создать", "сделай", "сделать", "mkdir"];
+    let create_words = ["создай", "создать", "сделай", "сделать", "mkdir", "напиши"];
     let wants_create = create_words.iter().any(|w| lower.contains(w));
     if !wants_create {
         return None;
     }
-    if lower.contains("папк") || lower.contains("каталог") || lower.contains("folder") {
-        let name = extract_name(prompt, &["папку", "папка", "папки", "каталог", "folder"])
-            .unwrap_or_else(|| "Uncanny_Test".to_string());
-        return Some(json!({"name": "mkdir", "path": name}));
+    let wants_folder = lower.contains("папк") || lower.contains("каталог") || lower.contains("folder");
+    let wants_file = lower.contains("файл")
+        || lower.contains("file")
+        || lower.contains("документ")
+        || lower.contains("html")
+        || lower.contains("лендинг")
+        || lower.contains("сайт")
+        || lower.contains("страниц");
+    let wants_html = lower.contains("html")
+        || lower.contains("лендинг")
+        || lower.contains("сайт")
+        || lower.contains("страниц");
+
+    if wants_folder {
+        let folder = extract_folder_name(prompt).unwrap_or_else(|| "Uncanny_Project".to_string());
+        let nested = wants_file
+            && (lower.contains("внутри")
+                || lower.contains("в ней")
+                || lower.contains("в которой")
+                || lower.contains("в папке")
+                || lower.contains("и файл")
+                || lower.contains("и создай")
+                || lower.contains("с файлом")
+                || lower.contains("с html")
+                || wants_html
+                || lower.contains("документ"));
+        if nested {
+            let file_name = if wants_html {
+                "index.html".to_string()
+            } else {
+                extract_name(prompt, &["файл", "файла", "документ"])
+                    .filter(|n| n.contains('.'))
+                    .unwrap_or_else(|| "заметка.txt".to_string())
+            };
+            let content = if wants_html {
+                generate_landing_html(prompt)
+            } else {
+                extract_content(prompt).unwrap_or_else(|| "Создано агентом Uncanny Eye.\n".to_string())
+            };
+            let rel = format!("{}/{}", folder.replace('\\', "/"), file_name);
+            return Some(vec![
+                json!({"name": "mkdir", "path": folder}),
+                json!({"name": "write_file", "path": rel, "content": content}),
+            ]);
+        }
+        return Some(vec![json!({"name": "mkdir", "path": folder})]);
     }
-    if lower.contains("файл") || lower.contains("file") {
+    if wants_file {
         let name = extract_name(prompt, &["файл", "файла", "file"]).unwrap_or_else(|| "uncanny-note.txt".to_string());
-        let content = extract_content(prompt).unwrap_or_else(|| "Создано агентом Uncanny Eye.\n".to_string());
-        return Some(json!({"name": "write_file", "path": name, "content": content}));
+        let content = if wants_html {
+            generate_landing_html(prompt)
+        } else {
+            extract_content(prompt).unwrap_or_else(|| "Создано агентом Uncanny Eye.\n".to_string())
+        };
+        let rel = if let Some(folder) = extract_folder_name(prompt) {
+            format!("{}/{}", folder.replace('\\', "/"), name)
+        } else {
+            name
+        };
+        return Some(vec![json!({"name": "write_file", "path": rel, "content": content})]);
     }
     None
+}
+
+#[cfg(test)]
+fn infer_tool_from_prompt(prompt: &str) -> Option<Value> {
+    infer_tools_from_prompt(prompt)?.into_iter().next()
 }
 
 fn claims_unverified_desktop_action(text: &str) -> bool {
@@ -982,6 +1161,33 @@ mod tests {
         assert_eq!(out["engine"], "uncanny-desktop-tool");
         let dir = desktop_dir().unwrap().join(&name);
         assert!(dir.is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compound_desktop_folder_with_landing_page() {
+        let name = format!("uncanny_landing_selftest_{}", std::process::id());
+        let prompt = format!(
+            "создай на рабочем столе папку ({}) в которой напиши внутри текстовый документ с простым лендингом html для компании шаурмы",
+            name
+        );
+        let tools = infer_tools_from_prompt(&prompt).unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "mkdir");
+        assert_eq!(tools[0]["path"], name.as_str());
+        assert_eq!(tools[1]["name"], "write_file");
+        assert_eq!(tools[1]["path"], format!("{}/index.html", name).as_str());
+        let html = tools[1]["content"].as_str().unwrap();
+        assert!(html.contains("<!doctype html>"));
+        assert!(html.contains("Шаурма"));
+
+        let out = run(&prompt, Some("s"), Some("builtin"), &[]).unwrap();
+        assert_eq!(out["engine"], "uncanny-desktop-tool");
+        assert!(out["output"].as_str().unwrap().contains("index.html"));
+        let dir = desktop_dir().unwrap().join(&name);
+        assert!(dir.join("index.html").is_file());
+        let saved = fs::read_to_string(dir.join("index.html")).unwrap();
+        assert!(saved.contains("Шаурма"));
         let _ = fs::remove_dir_all(&dir);
     }
 
