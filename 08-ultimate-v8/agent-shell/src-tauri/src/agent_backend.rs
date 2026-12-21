@@ -7,7 +7,9 @@
 //! user selects them and the matching key is configured.
 
 use serde_json::{json, Value};
+use std::fs;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 const SYSTEM_PROMPT: &str = include_str!("../../../AGENT_SYSTEM_PROMPT.md");
@@ -17,6 +19,27 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
     if clean.is_empty() {
         return Err("Пустой запрос.".to_string());
     }
+
+    // Explicit desktop commands are executed for real in Rust and never handed
+    // to the model to merely pretend about. This also works offline.
+    if let Some(tool) = infer_tool_from_prompt(clean) {
+        let result = execute_tool_value(&tool).unwrap_or_else(|e| format!("Не удалось выполнить действие: {}", e));
+        let intro = match tool["name"].as_str().unwrap_or("") {
+            "list_desktop" => "Смотрю рабочий стол:",
+            _ => "Выполняю на рабочем столе:",
+        };
+        let output = format!("{}\n\n{}", intro, result);
+        let em = requested_emotion(clean).unwrap_or("focus");
+        return Ok(json!({
+            "output": output,
+            "engine": "uncanny-desktop-tool",
+            "session_id": session_id.unwrap_or("current"),
+            "standalone": true,
+            "emotion": em,
+            "intensity": 0.86
+        }));
+    }
+
     let provider = provider_of(model);
     let mut note: Option<String> = None;
 
@@ -41,19 +64,36 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
         } else {
             None
         };
-        if let Some((clean_text, d_em, d_int, d_act)) = parse_eye_directive(&text) {
-            let clean_text = if clean_text.is_empty() { "Готово.".to_string() } else { clean_text };
-            let em = forced.or(d_em);
-            let inten = match (forced, em) {
-                (Some(_), Some("love" | "strongly-in-love")) => 1.0,
-                _ => d_int.unwrap_or(0.86),
+        let (after_eye, d_em, d_int, d_act) = match parse_eye_directive(&text) {
+            Some((clean_text, em, inten, act)) => (clean_text, em, inten, act),
+            None => (text.clone(), None, None, None),
+        };
+        let (clean_text, tool_result) = parse_tool_directive(&after_eye);
+        let em = forced.or(d_em);
+        let inten = match (forced, em) {
+            (Some(_), Some("love" | "strongly-in-love")) => 1.0,
+            _ => d_int.unwrap_or(0.86),
+        };
+        if let Some(res) = tool_result {
+            let fact = match res {
+                Ok(msg) => msg,
+                Err(err) => format!("Не удалось выполнить действие: {}", err),
             };
-            (clean_text, em, inten, d_act, p)
+            let base = if clean_text.is_empty() { "Готово.".to_string() } else { clean_text };
+            (format!("{}\n\n{}", base, fact), em, inten, d_act, p)
         } else if forced.is_some() || (is_builtin_command(clean) && clean.chars().count() <= 180) {
             let (b_text, b_em, b_amp, b_act) = builtin_reply(clean);
             (b_text, b_em, b_amp, b_act, p)
+        } else if claims_unverified_desktop_action(&after_eye) {
+            (
+                "Действие не подтверждено: внешняя модель не передала команду <tool>, поэтому папка или файл не создавались. Попробуйте: «создай папку Имя на рабочем столе».".to_string(),
+                None,
+                0.86_f32,
+                None,
+                p,
+            )
         } else {
-            (text, None, 0.86_f32, None, p)
+            (after_eye, None, 0.86_f32, None, p)
         }
     } else {
         let (text, em, amp, act) = builtin_reply(clean);
@@ -433,6 +473,213 @@ fn static_action(name: &str) -> Option<&'static str> {
     }
 }
 
+fn desktop_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or_else(|| "не найден профиль пользователя".to_string())?;
+    let base = PathBuf::from(home);
+    let onedrive = base.join("OneDrive").join("Desktop");
+    if onedrive.is_dir() {
+        return Ok(onedrive);
+    }
+    let desktop = base.join("Desktop");
+    if !desktop.is_dir() {
+        fs::create_dir_all(&desktop).map_err(|e| format!("не удалось открыть рабочий стол: {}", e))?;
+    }
+    Ok(desktop)
+}
+
+fn safe_desktop_path(rel: &str) -> Result<PathBuf, String> {
+    let rel = rel.trim();
+    if rel.is_empty() {
+        return Err("пустое имя файла или папки".to_string());
+    }
+    if rel.len() > 160 {
+        return Err("слишком длинное имя".to_string());
+    }
+    let mut out = desktop_dir()?;
+    for part in rel.split(|c| c == '/' || c == '\\') {
+        let part = part.trim();
+        if part.is_empty() || part == "." || part == ".." {
+            return Err("недопустимый путь (нельзя выходить за пределы рабочего стола)".to_string());
+        }
+        if part.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control()) {
+            return Err("недопустимые символы в имени".to_string());
+        }
+        out.push(part);
+    }
+    Ok(out)
+}
+
+fn execute_tool_value(value: &Value) -> Result<String, String> {
+    let name = value["name"].as_str().unwrap_or("").trim().to_lowercase();
+    match name.as_str() {
+        "mkdir" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let target = safe_desktop_path(rel)?;
+            let existed = target.exists();
+            fs::create_dir_all(&target).map_err(|e| format!("не удалось создать папку: {}", e))?;
+            if existed {
+                Ok(format!("Папка уже существует: {}", target.display()))
+            } else {
+                Ok(format!("Папка создана: {}", target.display()))
+            }
+        }
+        "write_file" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let content = value["content"].as_str().unwrap_or("");
+            let target = safe_desktop_path(rel)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку: {}", e))?;
+            }
+            fs::write(&target, content.as_bytes()).map_err(|e| format!("не удалось записать файл: {}", e))?;
+            Ok(format!("Файл сохранён: {} ({} байт)", target.display(), content.len()))
+        }
+        "list_desktop" => {
+            let desktop = desktop_dir()?;
+            let mut items: Vec<String> = Vec::new();
+            let rd = fs::read_dir(&desktop).map_err(|e| format!("не удалось прочитать рабочий стол: {}", e))?;
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if entry.path().is_dir() {
+                    items.push(format!("{}/", name));
+                } else {
+                    items.push(name);
+                }
+            }
+            items.sort();
+            if items.is_empty() {
+                Ok(format!("Рабочий стол пуст: {}", desktop.display()))
+            } else {
+                Ok(format!("Рабочий стол ({}):\n- {}", desktop.display(), items.join("\n- ")))
+            }
+        }
+        _ => Err(format!("неизвестное действие: {}", name)),
+    }
+}
+
+fn parse_tool_directive(text: &str) -> (String, Option<Result<String, String>>) {
+    let Some(start) = text.find("<tool>") else {
+        return (text.to_string(), None);
+    };
+    let Some(end_rel) = text[start + 6..].find("</tool>") else {
+        return (text.to_string(), None);
+    };
+    let inner = text[start + 6..start + 6 + end_rel].trim();
+    let cleaned = format!("{}{}", &text[..start], &text[start + 6 + end_rel + 7..]).trim().to_string();
+    let result = serde_json::from_str::<Value>(inner)
+        .map_err(|e| format!("некорректная команда: {}", e))
+        .and_then(|value| execute_tool_value(&value));
+    (cleaned, Some(result))
+}
+
+fn extract_name(prompt: &str, keywords: &[&str]) -> Option<String> {
+    let lower = prompt.to_lowercase();
+    let base = if lower.len() == prompt.len() { prompt } else { lower.as_str() };
+    for kw in keywords {
+        if let Some(pos) = lower.find(kw) {
+            let rest = base[pos + kw.len()..].trim();
+            let rest = rest.trim_start_matches(|c: char| c == ':' || c == '-' || c == '—' || c.is_whitespace());
+            if let Some(open) = rest.chars().next().filter(|c| *c == '«' || *c == '"' || *c == '\'') {
+                let close = match open { '«' => '»', '"' => '"', '\'' => '\'', _ => open };
+                let after = &rest[open.len_utf8()..];
+                if let Some(end) = after.find(close) {
+                    let name = after[..end].trim();
+                    if !name.is_empty() {
+                        return Some(name.to_string());
+                    }
+                }
+            }
+            for tok in rest.split_whitespace() {
+                let t = tok.trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '«' | '»' | '"' | '\'' | '(' | ')'));
+                if t.is_empty() {
+                    continue;
+                }
+                let tl = t.to_lowercase();
+                if matches!(tl.as_str(), "на" | "в" | "во" | "для" | "с" | "и" | "какую" | "какой" | "нибудь" | "какую-нибудь" | "новую" | "рабочем" | "рабочий" | "столе" | "стол" | "пожалуйста" | "создай" | "создать" | "сделай" | "папку" | "папка" | "файл") {
+                    continue;
+                }
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_content(prompt: &str) -> Option<String> {
+    let lower = prompt.to_lowercase();
+    let base = if lower.len() == prompt.len() { prompt } else { lower.as_str() };
+    for kw in ["с текстом", "текстом", "содержимое", "напиши"] {
+        if let Some(pos) = lower.find(kw) {
+            let rest = base[pos + kw.len()..].trim();
+            let rest = rest.trim_start_matches(|c: char| c == ':' || c == '-' || c == '—' || c.is_whitespace());
+            if rest.is_empty() {
+                continue;
+            }
+            if let Some(open) = rest.chars().next().filter(|c| *c == '«' || *c == '"' || *c == '\'') {
+                let close = match open { '«' => '»', '"' => '"', '\'' => '\'', _ => open };
+                let after = &rest[open.len_utf8()..];
+                if let Some(end) = after.find(close) {
+                    return Some(after[..end].to_string());
+                }
+            }
+            let mut text = rest;
+            let low = text.to_lowercase();
+            for suffix in [" на рабочем столе", " в рабочем столе", " на рабочем", " на столе", " на desktop"] {
+                if let Some(pos) = low.find(suffix) {
+                    text = &text[..pos];
+                    break;
+                }
+            }
+            return Some(text.trim().to_string());
+        }
+    }
+    None
+}
+
+fn infer_tool_from_prompt(prompt: &str) -> Option<Value> {
+    let lower = prompt.to_lowercase();
+    let on_desktop = lower.contains("рабоч") && (lower.contains("стол") || lower.contains("desktop"));
+    if !on_desktop {
+        return None;
+    }
+    let list_words = ["покажи", "список", "что на", "что там", "посмотри", "перечисли"];
+    if list_words.iter().any(|w| lower.contains(w)) {
+        return Some(json!({"name": "list_desktop"}));
+    }
+    let create_words = ["создай", "создать", "сделай", "сделать", "mkdir"];
+    let wants_create = create_words.iter().any(|w| lower.contains(w));
+    if !wants_create {
+        return None;
+    }
+    if lower.contains("папк") || lower.contains("каталог") || lower.contains("folder") {
+        let name = extract_name(prompt, &["папку", "папка", "папки", "каталог", "folder"])
+            .unwrap_or_else(|| "Uncanny_Test".to_string());
+        return Some(json!({"name": "mkdir", "path": name}));
+    }
+    if lower.contains("файл") || lower.contains("file") {
+        let name = extract_name(prompt, &["файл", "файла", "file"]).unwrap_or_else(|| "uncanny-note.txt".to_string());
+        let content = extract_content(prompt).unwrap_or_else(|| "Создано агентом Uncanny Eye.\n".to_string());
+        return Some(json!({"name": "write_file", "path": name, "content": content}));
+    }
+    None
+}
+
+fn claims_unverified_desktop_action(text: &str) -> bool {
+    let l = text.to_lowercase();
+    let claims = [
+        "папка создана",
+        "папку создал",
+        "файл создан",
+        "создана успешно",
+        "создан успешно",
+        "успешно создал",
+        "папка успешно",
+        "файл успешно",
+    ];
+    claims.iter().any(|c| l.contains(c)) && (l.contains("рабоч") || l.contains("папк") || l.contains("файл"))
+}
+
 /// Parses `<eye>{"emotion":"awe","intensity":0.94,"gaze":"left","blink":true}</eye>`
 /// from an external model answer, returning clean text + command fields.
 fn parse_eye_directive(text: &str) -> Option<(String, Option<&'static str>, Option<f32>, Option<&'static str>)> {
@@ -703,6 +950,39 @@ mod tests {
         assert_eq!(em3, Some("curiosity"));
         assert_eq!(act3, Some("blink"));
         assert!(parse_eye_directive("обычный текст без директивы").is_none());
+    }
+
+    #[test]
+    fn desktop_tools_parse_and_validate_paths() {
+        let (clean, result) = parse_tool_directive("Создаю папку.\n<tool>{\"name\":\"mkdir\",\"path\":\"..\\\\escape\"}</tool>");
+        assert_eq!(clean, "Создаю папку.");
+        assert!(result.unwrap().unwrap_err().contains("недопустимый путь"));
+
+        let tool = infer_tool_from_prompt("создай папку Uncanny_Test на рабочем столе").unwrap();
+        assert_eq!(tool["name"], "mkdir");
+        assert_eq!(tool["path"], "Uncanny_Test");
+
+        let tool = infer_tool_from_prompt("покажи что на рабочем столе").unwrap();
+        assert_eq!(tool["name"], "list_desktop");
+
+        let tool = infer_tool_from_prompt("создай файл note.txt с текстом Привет на рабочем столе").unwrap();
+        assert_eq!(tool["name"], "write_file");
+        assert_eq!(tool["path"], "note.txt");
+        assert_eq!(tool["content"], "Привет");
+
+        assert!(claims_unverified_desktop_action("Папка создана успешно."));
+        assert!(!claims_unverified_desktop_action("Привет, чем помочь?"));
+    }
+
+    #[test]
+    fn desktop_mkdir_executes_for_real() {
+        let name = format!("uncanny_selftest_{}", std::process::id());
+        let prompt = format!("создай папку {} на рабочем столе", name);
+        let out = run(&prompt, Some("s"), Some("builtin"), &[]).unwrap();
+        assert_eq!(out["engine"], "uncanny-desktop-tool");
+        let dir = desktop_dir().unwrap().join(&name);
+        assert!(dir.is_dir());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
