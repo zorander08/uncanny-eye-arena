@@ -99,7 +99,7 @@ fn permission_sink_installed() -> bool {
 
 fn tool_needs_permission(name: &str, value: &Value) -> bool {
     match name {
-        "fs_delete" | "shell_run" => true,
+        "fs_delete" | "shell_run" | "shell_start" => true,
         "git_action" => matches!(
             value["action"].as_str().unwrap_or("").trim().to_lowercase().as_str(),
             "commit" | "add" | "init"
@@ -110,7 +110,7 @@ fn tool_needs_permission(name: &str, value: &Value) -> bool {
 
 fn permission_detail(name: &str, value: &Value) -> String {
     let detail = match name {
-        "shell_run" => value["command"].as_str().unwrap_or("").to_string(),
+        "shell_run" | "shell_start" => value["command"].as_str().unwrap_or("").to_string(),
         "fs_delete" => value["path"].as_str().unwrap_or("").to_string(),
         "git_action" => {
             let action = value["action"].as_str().unwrap_or("");
@@ -161,6 +161,10 @@ fn request_permission(name: &str, value: &Value) -> Result<(), String> {
 
 static ARTIFACT_SEQ: AtomicU64 = AtomicU64::new(1);
 static CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static SUBAGENT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 /// Called from the UI Stop button to abort the running tool loop between steps.
 pub fn cancel_current() {
@@ -721,10 +725,28 @@ fn workspace_dir() -> Result<PathBuf, String> {
     Ok(base)
 }
 
+fn full_access_enabled() -> bool {
+    std::env::var("UNCANNY_FULL_ACCESS")
+        .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
 fn safe_workspace_path(rel: &str) -> Result<PathBuf, String> {
     let rel = rel.trim();
     if rel.is_empty() {
         return Ok(workspace_dir()?);
+    }
+    if rel.len() > 4096 {
+        return Err("слишком длинный путь".to_string());
+    }
+    // Optional power-user mode: allow absolute paths and `..` for agents that
+    // need whole-machine access (requires explicit UNCANNY_FULL_ACCESS=1).
+    if full_access_enabled() {
+        let raw = PathBuf::from(rel);
+        if raw.is_absolute() {
+            return Ok(raw);
+        }
+        return Ok(workspace_dir()?.join(rel));
     }
     if rel.len() > 240 {
         return Err("слишком длинный путь".to_string());
@@ -918,10 +940,10 @@ fn run_git_action_in(dir: &std::path::Path, action: &str, message: &str) -> Resu
     }
 }
 
-fn run_shell_limited(command: &str, timeout_override: Option<u64>) -> Result<String, String> {
+fn shell_validate(command: &str) -> Result<String, String> {
     let disabled = std::env::var("UNCANNY_ALLOW_SHELL").ok().as_deref() == Some("0");
     if disabled {
-        return Err("shell_run отключён настройкой UNCANNY_ALLOW_SHELL=0".to_string());
+        return Err("shell отключён настройкой UNCANNY_ALLOW_SHELL=0".to_string());
     }
     let cmd_text = command.trim();
     if cmd_text.is_empty() {
@@ -940,7 +962,17 @@ fn run_shell_limited(command: &str, timeout_override: Option<u64>) -> Result<Str
     if denied.iter().any(|d| low.contains(d)) {
         return Err("команда запрещена политикой безопасности".to_string());
     }
-    let workspace = workspace_dir()?;
+    Ok(cmd_text.to_string())
+}
+
+fn shell_dir_for(cwd: Option<&str>) -> Result<PathBuf, String> {
+    match cwd.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(dir) => safe_workspace_path(dir),
+        None => workspace_dir(),
+    }
+}
+
+fn make_shell_command(cmd_text: &str, dir: &std::path::Path) -> Command {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", cmd_text]);
@@ -950,12 +982,20 @@ fn run_shell_limited(command: &str, timeout_override: Option<u64>) -> Result<Str
         c.args(["-c", cmd_text]);
         c
     };
-    cmd.current_dir(&workspace).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.current_dir(dir);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
+    cmd
+}
+
+fn run_shell_with_dir(command: &str, timeout_override: Option<u64>, cwd: Option<&str>) -> Result<String, String> {
+    let cmd_text = shell_validate(command)?;
+    let workspace = shell_dir_for(cwd)?;
+    let mut cmd = make_shell_command(&cmd_text, &workspace);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить команду: {}", e))?;
     let started = std::time::Instant::now();
     let timeout_secs = timeout_override
@@ -993,6 +1033,159 @@ fn run_shell_limited(command: &str, timeout_override: Option<u64>) -> Result<Str
     let truncated: String = text.chars().take(12000).collect();
     let code = output.status.code().unwrap_or(-1);
     Ok(format!("Команда (cwd: {}) завершена с кодом {}:\n{}", workspace.display(), code, truncated))
+}
+
+// --- Background shell jobs (long-running dev servers, watchers, builds) -----
+
+struct BgProcess {
+    child: Child,
+    log_path: PathBuf,
+    command: String,
+    started_ms: u64,
+    exit_code: Option<i32>,
+}
+
+static BG_PROCESSES: OnceLock<Mutex<HashMap<String, BgProcess>>> = OnceLock::new();
+static BG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn bg_map() -> &'static Mutex<HashMap<String, BgProcess>> {
+    BG_PROCESSES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn refresh_bg_state(proc: &mut BgProcess) -> String {
+    if let Some(code) = proc.exit_code {
+        return format!("завершена (код {})", code);
+    }
+    match proc.child.try_wait() {
+        Ok(Some(status)) => {
+            let code = status.code().unwrap_or(-1);
+            proc.exit_code = Some(code);
+            format!("завершена (код {})", code)
+        }
+        Ok(None) => "работает".to_string(),
+        Err(e) => format!("ошибка статуса: {}", e),
+    }
+}
+
+fn start_background_shell(command: &str, cwd: Option<&str>) -> Result<String, String> {
+    let cmd_text = shell_validate(command)?;
+    let dir = shell_dir_for(cwd)?;
+    if !dir.is_dir() {
+        return Err(format!("рабочая папка не найдена: {}", dir.display()));
+    }
+    let artifacts = workspace_dir()?.join(".uncanny-artifacts");
+    fs::create_dir_all(&artifacts).map_err(|e| format!("не удалось создать папку артефактов: {}", e))?;
+    let id = format!("bg-{}", BG_SEQ.fetch_add(1, Ordering::SeqCst));
+    let log_path = artifacts.join(format!("{}.log", id));
+    let out_file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .map_err(|e| format!("не удалось создать лог: {}", e))?;
+    let err_file = out_file.try_clone().map_err(|e| format!("не удалось открыть лог: {}", e))?;
+    let mut cmd = make_shell_command(&cmd_text, &dir);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file));
+    let child = cmd.spawn().map_err(|e| format!("не удалось запустить фоновую команду: {}", e))?;
+    let started_ms = now_ms();
+    let proc = BgProcess {
+        child,
+        log_path: log_path.clone(),
+        command: cmd_text.clone(),
+        started_ms,
+        exit_code: None,
+    };
+    bg_map()
+        .lock()
+        .map_err(|_| "реестр фоновых процессов недоступен".to_string())?
+        .insert(id.clone(), proc);
+    Ok(format!(
+        "Фоновая команда запущена: id={} (cwd: {}, лог: {}).\nКоманда: {}\nПроверить: shell_status(id) и shell_logs(id), остановить: shell_kill(id).",
+        id,
+        dir.display(),
+        log_path.display(),
+        cmd_text.chars().take(200).collect::<String>()
+    ))
+}
+
+fn shell_status(id: Option<&str>) -> Result<String, String> {
+    let mut map = bg_map().lock().map_err(|_| "реестр фоновых процессов недоступен".to_string())?;
+    if let Some(id) = id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let Some(proc) = map.get_mut(id) else {
+            return Err(format!("фоновая команда {} не найдена", id));
+        };
+        let state = refresh_bg_state(proc);
+        return Ok(format!(
+            "{}: {} | лог: {} | запущена: {} | команда: {}",
+            id,
+            state,
+            proc.log_path.display(),
+            proc.started_ms,
+            proc.command.chars().take(200).collect::<String>()
+        ));
+    }
+    if map.is_empty() {
+        return Ok("Фоновых процессов нет.".to_string());
+    }
+    let mut ids: Vec<String> = map.keys().cloned().collect();
+    ids.sort();
+    let mut lines = Vec::new();
+    for id in ids {
+        if let Some(proc) = map.get_mut(&id) {
+            let state = refresh_bg_state(proc);
+            lines.push(format!(
+                "- {}: {} | {} | лог: {}",
+                id,
+                state,
+                proc.command.chars().take(120).collect::<String>(),
+                proc.log_path.display()
+            ));
+        }
+    }
+    Ok(format!("Фоновые процессы ({}):\n{}", lines.len(), lines.join("\n")))
+}
+
+fn shell_logs(id: &str, limit: usize) -> Result<String, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("shell_logs: нужен id".to_string());
+    }
+    let (state, log_path) = {
+        let mut map = bg_map().lock().map_err(|_| "реестр фоновых процессов недоступен".to_string())?;
+        let proc = map.get_mut(id).ok_or_else(|| format!("фоновая команда {} не найдена", id))?;
+        let state = refresh_bg_state(proc);
+        (state, proc.log_path.clone())
+    };
+    let text = fs::read_to_string(&log_path).unwrap_or_default();
+    let total = text.chars().count();
+    let limit = limit.clamp(200, 20000);
+    let tail: String = if total > limit { text.chars().skip(total - limit).collect() } else { text };
+    Ok(format!(
+        "Фоновая команда {}: {} (символов в логе: {}, показаны последние {}):\n{}",
+        id,
+        state,
+        total,
+        tail.chars().count(),
+        if tail.trim().is_empty() { "(лог пуст)" } else { tail.trim_end() }
+    ))
+}
+
+fn shell_kill(id: &str) -> Result<String, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("shell_kill: нужен id".to_string());
+    }
+    let mut map = bg_map().lock().map_err(|_| "реестр фоновых процессов недоступен".to_string())?;
+    let Some(mut proc) = map.remove(id) else {
+        return Err(format!("фоновая команда {} не найдена", id));
+    };
+    if proc.exit_code.is_none() {
+        let _ = proc.child.kill();
+    }
+    let _ = proc.child.wait();
+    Ok(format!("Фоновая команда {} остановлена.", id))
 }
 
 fn audit_tool_call(name: &str, value: &Value, outcome: &Result<String, String>) {
@@ -1246,8 +1439,18 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
         "shell_run" => {
             let command = value["command"].as_str().unwrap_or("");
             let timeout_override = value["timeout_sec"].as_u64();
-            run_shell_limited(command, timeout_override)
+            run_shell_with_dir(command, timeout_override, value["cwd"].as_str())
         }
+        "shell_start" => {
+            let command = value["command"].as_str().unwrap_or("");
+            start_background_shell(command, value["cwd"].as_str())
+        }
+        "shell_status" => shell_status(value["id"].as_str()),
+        "shell_logs" => shell_logs(
+            value["id"].as_str().unwrap_or(""),
+            value["limit"].as_u64().unwrap_or(8000) as usize,
+        ),
+        "shell_kill" => shell_kill(value["id"].as_str().unwrap_or("")),
         "mcp_list" => {
             let servers = load_mcp_config()?;
             if servers.is_empty() {
@@ -1405,6 +1608,7 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
             if !allowed.contains(&model.as_str()) {
                 return Err(format!("spawn_task: модель {} не разрешена (доступно: {})", model, allowed.join(", ")));
             }
+            let with_tools = value["tools"].as_bool().unwrap_or(false);
             let prompt: String = prompt.chars().take(6000).collect();
             emit_progress(&format!("Субагент ({}) обрабатывает задачу…", model));
             if model == "builtin" {
@@ -1413,6 +1617,23 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
             }
             if cancel_requested() {
                 return Ok("Остановлено пользователем.".to_string());
+            }
+            if with_tools {
+                let depth = SUBAGENT_DEPTH.with(|d| d.get());
+                if depth >= 1 {
+                    return Err("вложенные субагенты запрещены".to_string());
+                }
+                let (base, key, preferred) = localrouter_settings(Some(model.as_str()))?;
+                SUBAGENT_DEPTH.with(|d| d.set(depth + 1));
+                let result = run_localrouter_tool_loop_with(&base, &key, &preferred, &prompt, &[]);
+                SUBAGENT_DEPTH.with(|d| d.set(depth));
+                let (text, facts) = result?;
+                let answer = if text.trim().is_empty() {
+                    facts.join("\n").chars().take(6000).collect::<String>()
+                } else {
+                    text.chars().take(8000).collect::<String>()
+                };
+                return Ok(format!("Ответ субагента {} (с инструментами):\n{}", model, answer));
             }
             let text = call_external("localrouter", &prompt, &[], Some(model.as_str()))?;
             let text: String = text.chars().take(6000).collect();
@@ -2134,8 +2355,12 @@ fn ai_tool_schemas() -> Value {
         {"type":"function","function":{"name":"schedule_task","description":"Запланировать отложенную задачу: через in_minutes минут приложение напомнит и выполнит prompt.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"in_minutes":{"type":"number"}},"required":["prompt"]}}},
         {"type":"function","function":{"name":"list_scheduled","description":"Показать запланированные отложенные задачи.","parameters":{"type":"object","properties":{},"required":[]}}},
         {"type":"function","function":{"name":"cancel_scheduled","description":"Отменить запланированную задачу по id.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
-        {"type":"function","function":{"name":"spawn_task","description":"Субагент с чистым контекстом: решает отдельную подзадачу без инструментов и возвращает краткий ответ (по умолчанию OmniRoute Free).","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"model":{"type":"string","description":"local-free | local-coding-free | local-router | qwen4-local | builtin"}},"required":["prompt"]}}},
-        {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (только если разрешено политикой). timeout_sec 5–600, по умолчанию 30 с.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout_sec":{"type":"integer"}},"required":["command"]}}},
+        {"type":"function","function":{"name":"spawn_task","description":"Субагент с чистым контекстом: решает отдельную подзадачу и возвращает краткий ответ. tools=true разрешает субагенту инструменты (без вложенных субагентов).","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"model":{"type":"string","description":"local-free | local-coding-free | local-router | qwen4-local | builtin"},"tools":{"type":"boolean","description":"Разрешить инструменты (по умолчанию false)."}},"required":["prompt"]}}},
+        {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (или в cwd) и дождаться завершения. timeout_sec 5–600, по умолчанию 30 с. Для долгих серверов используй shell_start.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout_sec":{"type":"integer"},"cwd":{"type":"string","description":"Рабочая папка (по умолчанию workspace; при UNCANNY_FULL_ACCESS=1 допустим абсолютный путь)."}},"required":["command"]}}},
+        {"type":"function","function":{"name":"shell_start","description":"Запустить долгую команду в фоне (dev-сервер, watcher, сборка) с логом в .uncanny-artifacts; возвращает id.","parameters":{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"}},"required":["command"]}}},
+        {"type":"function","function":{"name":"shell_status","description":"Статус фоновых команд: без id — все, с id — одна (работает/завершена код).","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":[]}}},
+        {"type":"function","function":{"name":"shell_logs","description":"Последние строки лога фоновой команды по id (limit до 20000 символов).","parameters":{"type":"object","properties":{"id":{"type":"string"},"limit":{"type":"integer"}},"required":["id"]}}},
+        {"type":"function","function":{"name":"shell_kill","description":"Остановить фоновую команду по id.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
         {"type":"function","function":{"name":"fetch_url","description":"Загрузить http/https URL (текст до 12000 символов).","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
         {"type":"function","function":{"name":"web_search","description":"Веб-поиск через DuckDuckGo HTML (текст результатов до 5000 символов).","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
         {"type":"function","function":{"name":"mkdir","description":"Создать папку на рабочем столе.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
@@ -3069,6 +3294,38 @@ mod tests {
     }
 
     #[test]
+    fn background_shell_starts_logs_and_kills() {
+        let start = execute_tool_value(&json!({
+            "name": "shell_start",
+            "command": "powershell -NoProfile -Command \"Start-Sleep -Milliseconds 700; Write-Output bg-test-done\""
+        })).unwrap();
+        assert!(start.contains("id=bg-"), "start: {}", start);
+        let id = start.split("id=").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        assert!(id.starts_with("bg-"), "id: {}", id);
+        let mut seen_done = false;
+        for _ in 0..30 {
+            let logs = execute_tool_value(&json!({"name":"shell_logs","id": id, "limit": 4000})).unwrap();
+            if logs.contains("bg-test-done") && logs.contains("завершена") {
+                seen_done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        assert!(seen_done, "background log did not contain marker");
+        let status = execute_tool_value(&json!({"name":"shell_status"})).unwrap();
+        assert!(status.contains(&id), "status: {}", status);
+        assert!(status.contains("завершена"), "status: {}", status);
+        let long = execute_tool_value(&json!({
+            "name": "shell_start",
+            "command": "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+        })).unwrap();
+        let long_id = long.split("id=").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        let killed = execute_tool_value(&json!({"name":"shell_kill","id": long_id})).unwrap();
+        assert!(killed.contains("остановлена"), "kill: {}", killed);
+        assert!(execute_tool_value(&json!({"name":"shell_logs","id": long_id})).is_err());
+    }
+
+    #[test]
     fn session_log_appends_jsonl_and_sanitizes_id() {
         let _ = append_session_log("s-log/test", "привет", "ответ", "uncanny-builtin").unwrap();
         let path = workspace_dir().unwrap().join(".uncanny-sessions/s-log_test.jsonl");
@@ -3119,9 +3376,10 @@ mod tests {
     fn tool_schemas_cover_workspace_desktop_and_shell() {
         let tools = ai_tool_schemas();
         let names: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
-        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","schedule_task","list_scheduled","cancel_scheduled","spawn_task","shell_run","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill","mcp_list","mcp_call"] {
+        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","schedule_task","list_scheduled","cancel_scheduled","spawn_task","shell_run","shell_start","shell_status","shell_logs","shell_kill","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill","mcp_list","mcp_call"] {
             assert!(names.contains(&required), "missing schema: {}", required);
         }
+        assert!(tools.to_string().contains("UNCANNY_FULL_ACCESS=1"));
     }
 
     #[test]
