@@ -132,6 +132,12 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
     if let Some(err) = note {
         out["note"] = json!(err);
     }
+    let _ = append_session_log(
+        session_id.unwrap_or("current"),
+        clean,
+        out["output"].as_str().unwrap_or(""),
+        out["engine"].as_str().unwrap_or(""),
+    );
     Ok(out)
 }
 
@@ -558,6 +564,33 @@ fn safe_workspace_path(rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// Persist a compact JSONL session log in the workspace (local-only memory /
+/// audit trail). Failures never break the user's request.
+fn append_session_log(session_id: &str, prompt: &str, output: &str, engine: &str) -> Result<(), String> {
+    let safe_id: String = session_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(64)
+        .collect();
+    if safe_id.is_empty() {
+        return Ok(());
+    }
+    let dir = workspace_dir()?.join(".uncanny-sessions");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let record = json!({
+        "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        "user": prompt.chars().take(4000).collect::<String>(),
+        "assistant": output.chars().take(8000).collect::<String>(),
+        "engine": engine
+    });
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(format!("{}.jsonl", safe_id)))
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{}", record).map_err(|e| e.to_string())
+}
+
 /// Persist a large tool output inside the workspace so it can be inspected
 /// later without overflowing the local model's 32–64K context window.
 fn save_artifact(text: &str) -> Result<String, String> {
@@ -612,9 +645,9 @@ fn grep_walk(dir: &std::path::Path, root: &std::path::Path, pat: &str, hits: &mu
 }
 
 fn run_shell_limited(command: &str) -> Result<String, String> {
-    let enabled = std::env::var("UNCANNY_ALLOW_SHELL").ok().as_deref() == Some("1");
-    if !enabled {
-        return Err("shell_run отключён политикой безопасности (включите UNCANNY_ALLOW_SHELL=1 для доверенной среды)".to_string());
+    let disabled = std::env::var("UNCANNY_ALLOW_SHELL").ok().as_deref() == Some("0");
+    if disabled {
+        return Err("shell_run отключён настройкой UNCANNY_ALLOW_SHELL=0".to_string());
     }
     let cmd_text = command.trim();
     if cmd_text.is_empty() {
@@ -1989,6 +2022,74 @@ mod tests {
         assert!(path.is_file());
         assert_eq!(fs::read_to_string(&path).unwrap(), big);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn shell_run_runs_in_workspace_and_blocks_denied_commands() {
+        let out = execute_tool_value(&json!({"name":"shell_run","command":"echo uncanny-shell-ok"})).unwrap();
+        assert!(out.contains("uncanny-shell-ok"), "out: {}", out);
+        let denied = execute_tool_value(&json!({"name":"shell_run","command":"shutdown /s /t 0"}));
+        assert!(denied.is_err());
+        assert!(denied.unwrap_err().contains("запрещена"));
+        let long = execute_tool_value(&json!({"name":"shell_run","command": format!("echo {}", "x".repeat(4100))}));
+        assert!(long.is_err());
+    }
+
+    #[test]
+    fn session_log_appends_jsonl_and_sanitizes_id() {
+        let _ = append_session_log("s-log/test", "привет", "ответ", "uncanny-builtin").unwrap();
+        let path = workspace_dir().unwrap().join(".uncanny-sessions/s-log_test.jsonl");
+        let body = fs::read_to_string(&path).unwrap();
+        let last = body.lines().last().unwrap();
+        let rec: Value = serde_json::from_str(last).unwrap();
+        assert_eq!(rec["user"], "привет");
+        assert_eq!(rec["assistant"], "ответ");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn tool_schemas_cover_workspace_desktop_and_shell() {
+        let tools = ai_tool_schemas();
+        let names: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","shell_run","fetch_url","mkdir","write_file","append_file","read_file","list_desktop","list_dir"] {
+            assert!(names.contains(&required), "missing schema: {}", required);
+        }
+    }
+
+    #[test]
+    fn router_429_falls_back_to_best_free_model() {
+        let first = r#"{"error":{"message":"rate limited"}}"#;
+        let second = r#"{"choices":[{"message":{"role":"assistant","content":"резервный ответ"}}]}"#;
+        let server = {
+            use std::io::{BufRead, BufReader, Read};
+            let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}/v1", socket.local_addr().unwrap());
+            let worker = std::thread::spawn(move || {
+                let mut models = Vec::new();
+                for (status, data) in [(429u16, first), (200u16, second)] {
+                    let (mut stream, _) = socket.accept().unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut len = 0usize;
+                    for line in reader.by_ref().lines() {
+                        let line = line.unwrap();
+                        if line.is_empty() { break; }
+                        if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") { len = n.trim().parse().unwrap(); }
+                    }
+                    let mut bytes = vec![0; len];
+                    reader.read_exact(&mut bytes).unwrap();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    models.push(body["model"].as_str().unwrap_or("").to_string());
+                    let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{data}", data.len());
+                }
+                models
+            });
+            (base, worker)
+        };
+        let msgs = context(&[], "привет");
+        let msg = router_chat_with_fallback(&server.0, "k", "auto/best-fast", &msgs, None).unwrap();
+        assert_eq!(msg["content"], "резервный ответ");
+        let models = server.1.join().unwrap();
+        assert_eq!(models, vec!["auto/best-fast".to_string(), "auto/best-free".to_string()]);
     }
 
     // Exercise the real curl transport, not a mocked JSON serializer.

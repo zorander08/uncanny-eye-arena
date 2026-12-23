@@ -18,7 +18,7 @@
 - `<tool>{"name":"fs_append","path":"notes.txt","content":"..."}</tool>` — дописать в конец;
 - `<tool>{"name":"fs_delete","path":"old.txt"}</tool>` — удалить файл или пустую папку (только с явного разрешения пользователя);
 - `grep` (`pattern`, `path`) — поиск подстроки по workspace (до 40 совпадений, пропускает .git/node_modules/target/.uncanny-todo.json);
-- `<tool>{"name":"shell_run","command":"git status --short","cwd":"."}</tool>` — команда в workspace, таймаут 20 с; работает только если в окружении включено `UNCANNY_ALLOW_SHELL=1`; опасные команды заблокированы. Если инструмент вернул отказ — не выдумывай вывод, скажи, что shell недоступен;
+- `shell_run` (`command`) — команда в workspace (корень — рабочая папка), таймаут 20 с, вывод до 12000 символов; включена по умолчанию, отключается `UNCANNY_ALLOW_SHELL=0`; опасные команды (format, shutdown, reg, takeown, icacls, удаление рекурсивно, powershell -enc и т.п.) заблокированы. Если инструмент вернул отказ — не выдумывай вывод, скажи, что shell недоступен;
 - `todo_write` (`items`: массив строк или объектов `{"title":"...","done":false}`) — сохранить план в `.uncanny-todo.json`.
 
 ## Рабочий стол (корень Desktop / OneDrive Desktop)

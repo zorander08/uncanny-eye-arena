@@ -643,7 +643,7 @@ export function AgentShell() {
           const result = await invoke('run_agent_prompt', {
             prompt: backendInput,
             sessionId: sid,
-            history: model === 'local-router' ? messages.slice(-16).map(({role,text}) => ({role,text:text.slice(0,6000)})) : [],
+            history: model.startsWith('local-') ? messages.slice(-16).map(({role,text}) => ({role,text:text.slice(0,6000)})) : [],
             model,
           });
           if (typeof result === 'string') reply = result;

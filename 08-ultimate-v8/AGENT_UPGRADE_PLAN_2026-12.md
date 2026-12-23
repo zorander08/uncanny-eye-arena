@@ -383,10 +383,12 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 - [x] Нативный OpenAI `tools`-цикл + XML fallback; до 12 раундов; защита от
   циклов; таймаут 180 с (cancel token в UI — этап P1).
 - [x] ContextManager: лимиты tool-output, artifacts в `.uncanny-artifacts/`,
-  rolling summary в `context()`. Сериализация сессий в Rust — этап P1.
-- [ ] Тесты: расширить shell-тесты (минимум 20; сейчас 16), mock LLM
-  transport с tool_calls уже есть; добавить сценарии из §4.
-- [ ] Обновить `AGENT_SYSTEM_PROMPT.md`, skills, `AGENT_SHELL.md`, README.
+  rolling summary в `context()`, JSONL-журнал сессий в
+  `workspace/.uncanny-sessions/` (Rust).
+- [x] Тесты: 20 shell-тестов (mock LLM transport с tool_calls, 429-fallback,
+  ContextManager, artifacts, shell deny-list, session log).
+- [x] Обновить `AGENT_SYSTEM_PROMPT.md` под реальные имена полей и нативный
+  tools-цикл; `AGENT_SHELL.md`/README — при следующем чекпоинте.
 
 ### P1 — «мозг и память»
 
