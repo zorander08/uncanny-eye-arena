@@ -327,6 +327,7 @@ export function AgentShell() {
   const returnTimer = useRef(0);
   const [pendingSession, setPendingSession] = useState('');
   const restoredRef = useRef<Set<string>>(new Set());
+  const pendingRemindersRef = useRef<string[]>([]);
   const selectSession = (id: string) => {
     activeRef.current = id;
     setActiveSession(id);
@@ -440,6 +441,7 @@ export function AgentShell() {
     let unlistenCursor: (() => void) | null = null;
     let unlistenProgress: (() => void) | null = null;
     let unlistenPermission: (() => void) | null = null;
+    let unlistenReminder: (() => void) | null = null;
 
     const saved = loadSavedConfig();
     EyeController.create(saved ?? undefined)
@@ -524,6 +526,23 @@ export function AgentShell() {
           else un();
         })
         .catch(() => {});
+      tauri.event
+        .listen('agent-reminder', (event: { payload?: { id?: unknown; prompt?: unknown } }) => {
+          const text = typeof event?.payload?.prompt === 'string' ? event.payload.prompt.trim() : '';
+          if (!text) return;
+          if (busyRef.current) {
+            pendingRemindersRef.current.push(text);
+            setStatus('Напоминание в очереди');
+          } else {
+            setToast({ id: Date.now(), text: `Напоминание: ${text}` });
+            submitRef.current(text);
+          }
+        })
+        .then((un: () => void) => {
+          if (alive) unlistenReminder = un;
+          else un();
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -532,6 +551,7 @@ export function AgentShell() {
       unlistenCursor?.();
       unlistenProgress?.();
       unlistenPermission?.();
+      unlistenReminder?.();
       stopReading();
       clearTimeout(returnTimer.current);
       clearTimeout(voiceTimerRef.current);
@@ -796,6 +816,11 @@ export function AgentShell() {
       setPendingSession('');
       setProgressSteps([]);
       setStatus(native ? 'Агент готов' : 'Локальный режим');
+      const queuedReminder = pendingRemindersRef.current.shift();
+      if (queuedReminder) {
+        setToast({ id: Date.now(), text: `Напоминание: ${queuedReminder}` });
+        window.setTimeout(() => submitRef.current(queuedReminder), 500);
+      }
       if (activeRef.current !== sid) return;
       setToast({ id: Date.now(), text: reply.replace(/\s+/g, ' ').trim().slice(0, 220) });
       if (!gazeCommand) {

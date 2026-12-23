@@ -15,6 +15,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type ProgressSink = Box<dyn Fn(&str) + Send + Sync>;
 static PROGRESS_SINK: OnceLock<Mutex<Option<ProgressSink>>> = OnceLock::new();
@@ -1316,8 +1317,122 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
                 .collect();
             Ok(format!("Список задач сохранён ({}):\n{}", arr.len(), lines.join("\n")))
         }
+        "schedule_task" => {
+            let prompt = value["prompt"]
+                .as_str()
+                .or(value["task"].as_str())
+                .unwrap_or("")
+                .trim();
+            if prompt.is_empty() {
+                return Err("schedule_task: нужен непустой prompt".to_string());
+            }
+            let minutes = value["in_minutes"]
+                .as_f64()
+                .or_else(|| value["minutes"].as_f64())
+                .unwrap_or(1.0)
+                .clamp(0.0, 10_080.0);
+            let now = now_ms();
+            let due = now + (minutes * 60_000.0).round() as u64;
+            let id = format!("task-{}", now);
+            let mut items = load_schedules();
+            items.push(json!({
+                "id": id,
+                "due_ms": due,
+                "prompt": prompt,
+                "created_ms": now
+            }));
+            save_schedules(&items)?;
+            Ok(format!(
+                "Задача запланирована ({}): через {:.1} мин — {}",
+                id, minutes, prompt
+            ))
+        }
+        "list_scheduled" => {
+            let items = load_schedules();
+            if items.is_empty() {
+                return Ok("Нет запланированных задач.".to_string());
+            }
+            let now = now_ms();
+            let lines: Vec<String> = items
+                .iter()
+                .map(|t| {
+                    let due = t["due_ms"].as_u64().unwrap_or(0);
+                    let left = (due.saturating_sub(now) as f64 / 60_000.0).max(0.0);
+                    format!(
+                        "{} — через {:.1} мин — {}",
+                        t["id"].as_str().unwrap_or("?"),
+                        left,
+                        t["prompt"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            Ok(format!("Запланированные задачи ({}):\n{}", lines.len(), lines.join("\n")))
+        }
+        "cancel_scheduled" => {
+            let id = value["id"].as_str().unwrap_or("").trim();
+            if id.is_empty() {
+                return Err("cancel_scheduled: нужен id".to_string());
+            }
+            let mut items = load_schedules();
+            let before = items.len();
+            items.retain(|t| t["id"].as_str() != Some(id));
+            if items.len() == before {
+                return Err(format!("задача {} не найдена", id));
+            }
+            save_schedules(&items)?;
+            Ok(format!("Задача {} отменена.", id))
+        }
         _ => Err(format!("неизвестное действие: {}", name)),
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn schedule_path() -> Result<PathBuf, String> {
+    Ok(workspace_dir()?.join(".uncanny-schedules.json"))
+}
+
+fn load_schedules() -> Vec<Value> {
+    let Ok(path) = schedule_path() else { return Vec::new() };
+    let Ok(text) = fs::read_to_string(&path) else { return Vec::new() };
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn save_schedules(items: &[Value]) -> Result<(), String> {
+    let path = schedule_path()?;
+    let pretty = serde_json::to_string_pretty(&Value::Array(items.to_vec()))
+        .map_err(|e| e.to_string())?;
+    fs::write(&path, pretty.as_bytes()).map_err(|e| format!("не удалось сохранить расписание: {}", e))
+}
+
+/// Called by the shell's background scheduler: returns and removes tasks whose
+/// due time has arrived, leaving future tasks in the workspace file.
+pub fn take_due_tasks() -> Vec<Value> {
+    let mut items = load_schedules();
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let now = now_ms();
+    let mut due = Vec::new();
+    items.retain(|t| {
+        let is_due = t["due_ms"].as_u64().unwrap_or(u64::MAX) <= now;
+        if is_due {
+            due.push(t.clone());
+        }
+        !is_due
+    });
+    if !due.is_empty() {
+        let _ = save_schedules(&items);
+    }
+    due
 }
 
 // ---------------------------------------------------------------------------
@@ -1966,6 +2081,9 @@ fn ai_tool_schemas() -> Value {
         {"type":"function","function":{"name":"mcp_list","description":"Показать MCP-серверы из workspace/.uncanny-mcp.json и их инструменты.","parameters":{"type":"object","properties":{},"required":[]}}},
         {"type":"function","function":{"name":"mcp_call","description":"Вызвать разрешённый (allow_tools) инструмент MCP-сервера.","parameters":{"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"]}}},
         {"type":"function","function":{"name":"todo_write","description":"Сохранить план задач (массив строк или объектов title/done).","parameters":{"type":"object","properties":{"items":{"type":"array","items":{}}},"required":["items"]}}},
+        {"type":"function","function":{"name":"schedule_task","description":"Запланировать отложенную задачу: через in_minutes минут приложение напомнит и выполнит prompt.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"in_minutes":{"type":"number"}},"required":["prompt"]}}},
+        {"type":"function","function":{"name":"list_scheduled","description":"Показать запланированные отложенные задачи.","parameters":{"type":"object","properties":{},"required":[]}}},
+        {"type":"function","function":{"name":"cancel_scheduled","description":"Отменить запланированную задачу по id.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
         {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (только если разрешено политикой).","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
         {"type":"function","function":{"name":"fetch_url","description":"Загрузить http/https URL (текст до 12000 символов).","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
         {"type":"function","function":{"name":"web_search","description":"Веб-поиск через DuckDuckGo HTML (текст результатов до 5000 символов).","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
@@ -2872,10 +2990,34 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_task_is_stored_listed_and_taken_when_due() {
+        let path = schedule_path().unwrap();
+        let backup = fs::read(&path).ok();
+        let _ = fs::remove_file(&path);
+        let added = execute_tool_value(&json!({"name":"schedule_task","prompt":"проверь почту","in_minutes":0})).unwrap();
+        assert!(added.contains("Задача запланирована"), "added: {}", added);
+        let list = execute_tool_value(&json!({"name":"list_scheduled"})).unwrap();
+        assert!(list.contains("проверь почту"), "list: {}", list);
+        let due = take_due_tasks();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0]["prompt"], "проверь почту");
+        assert!(take_due_tasks().is_empty());
+        let future = execute_tool_value(&json!({"name":"schedule_task","prompt":"завтра","in_minutes":60})).unwrap();
+        assert!(future.contains("через 60.0 мин"), "future: {}", future);
+        let again = execute_tool_value(&json!({"name":"list_scheduled"})).unwrap();
+        let id = again.lines().nth(1).and_then(|l| l.split(" — ").next()).unwrap_or("");
+        let cancelled = execute_tool_value(&json!({"name":"cancel_scheduled","id":id})).unwrap();
+        assert!(cancelled.contains("отменена"));
+        assert_eq!(execute_tool_value(&json!({"name":"schedule_task","prompt":""})).is_err(), true);
+        let _ = fs::remove_file(&path);
+        if let Some(b) = backup { let _ = fs::write(&path, b); }
+    }
+
+    #[test]
     fn tool_schemas_cover_workspace_desktop_and_shell() {
         let tools = ai_tool_schemas();
         let names: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
-        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","shell_run","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill","mcp_list","mcp_call"] {
+        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","schedule_task","list_scheduled","cancel_scheduled","shell_run","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill","mcp_list","mcp_call"] {
             assert!(names.contains(&required), "missing schema: {}", required);
         }
     }

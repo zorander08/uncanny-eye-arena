@@ -69,3 +69,9 @@ cargo run --locked --manifest-path agent-shell/src-tauri/Cargo.toml
 
 Перед s_delete, shell_run и изменяющими git_action (commit/add/init) Rust-бэкенд отправляет событие gent-permission и ждёт до 90 секунд ответа из диалога AgentShell (gent_permission: Разрешить/Отклонить) через команду espond_agent_permission. Без UI-приёмника (тесты, headless) и при UNCANNY_AUTO_APPROVE=1 проверка прозрачна. Каждый вызов инструмента пишется в .uncanny-audit.jsonl. 27 Rust-тестов.
 
+
+## P2: отложенные задачи (schedule_task)
+
+- Инструменты `schedule_task` (`prompt`, `in_minutes`), `list_scheduled`, `cancel_scheduled` (`id`): хранятся в `workspace/.uncanny-schedules.json`.
+- Shell запускает фоновый таймер (каждые 10 с): `agent_backend::take_due_tasks()` забирает созревшие задачи и шлёт Tauri-событие `agent-reminder` `{id, prompt}`.
+- AgentShell слушает `agent-reminder`: показывает тост «Напоминание: …» и автоматически запускает prompt через `submit`; если агент занят — ставит в очередь и выполняет после завершения текущего ответа. 31 Rust-тест.

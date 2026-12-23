@@ -336,6 +336,18 @@ fn quit_shell(app: AppHandle) {
     app.exit(0);
 }
 
+fn spawn_schedule_timer(handle: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        for task in agent_backend::take_due_tasks() {
+            let _ = handle.emit(
+                "agent-reminder",
+                json!({"id": task["id"], "prompt": task["prompt"]}),
+            );
+        }
+    });
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(ShellState::new())
@@ -343,6 +355,7 @@ fn main() {
             let handle = app.handle().clone();
             spawn_daemon_if_present();
             spawn_cursor_tracker(handle.clone());
+            spawn_schedule_timer(handle.clone());
 
             let studio_item = MenuItem::with_id(app, "studio", "Открыть агентскую среду", true, None::<&str>)?;
             let toggle_item = MenuItem::with_id(app, "toggle", "Показать / скрыть глаз", true, None::<&str>)?;

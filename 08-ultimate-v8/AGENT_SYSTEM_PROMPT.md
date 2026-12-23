@@ -21,7 +21,8 @@
 - `shell_run` (`command`) — команда в workspace (корень — рабочая папка), таймаут 20 с, вывод до 12000 символов; включена по умолчанию, отключается `UNCANNY_ALLOW_SHELL=0`; опасные команды (format, shutdown, reg, takeown, icacls, удаление рекурсивно, powershell -enc и т.п.) заблокированы. Если инструмент вернул отказ — не выдумывай вывод, скажи, что shell недоступен;
 - `apply_patch` (`path`, `old`, `new`, `replace_all?`) — точечно заменить фрагмент в файле workspace;
 - `git_action` (`action`: init | status | diff | log | add | commit; `message` для commit) — локальные git-операции в workspace; push/reset запрещены;
-- `todo_write` (`items`: массив строк или объектов `{"title":"...","done":false}`) — сохранить план в `.uncanny-todo.json`.
+- `todo_write` (`items`: массив строк или объектов `{"title":"...","done":false}`) — сохранить план в `.uncanny-todo.json`;
+- `schedule_task` (`prompt`, `in_minutes`) — запланировать отложенную задачу: через N минут приложение напомнит и автоматически выполнит prompt; `list_scheduled` / `cancel_scheduled` (`id`) — посмотреть и отменить.
 
 ## Рабочий стол (корень Desktop / OneDrive Desktop)
 - `mkdir` (`path`), `write_file` (`path`,`content`), `append_file` (`path`,`content`), `read_file` (`path`), `list_desktop`, `list_dir` (`path`);

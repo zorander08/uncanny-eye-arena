@@ -394,16 +394,16 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 
 - [x] Skills lazy-loading (`load_skill` tool с allowlist, 8 навыков embedded); `apply_patch`, `git_action` (init/status/diff/log/add/commit), `web_search`; 25 тестов.
 - [x] `todo_write` + кнопка Stop реально прерывает цикл в Rust (атомарный cancel-флаг между шагами, команда `cancel_agent_prompt`); 24 теста. Отображение шагов в UI — P2.
-- [ ] Memory: sessions JSON/SQLite, экспорт, восстановление после рестарта.
-- [ ] Permissions UI: подтверждение опасных shell/удаления/записи; аудит лог.
-- [x] Qwen4/PolyStrata профиль модели (`qwen4-local`, `UNCANNY_POLYSTRATA_URL` по умолчанию `http://127.0.0.1:8000/v1`, `UNCANNY_POLYSTRATA_MODEL` по умолчанию `qwen4`, ключ опционален) + выбор в UI; health-check — P2.
+- [x] Memory: JSONL-журнал сессий (`workspace/.uncanny-sessions/<id>.jsonl`), команда `load_agent_session` восстанавливает историю в UI после рестарта/потери localStorage; ContextManager режет историю и tools-цикл до 26K символов. (SQLite/экспорт — не делались, JSONL достаточно для локальной Qwen4.)
+- [x] Permissions UI: подтверждение `fs_delete`/`shell_run`/`git_action (add/commit/init)` диалогом AgentShell, permission gate в Rust (таймаут 90 с, `UNCANNY_AUTO_APPROVE=1`), аудит в `workspace/.uncanny-audit.jsonl`.
+- [x] Qwen4/PolyStrata профиль модели (`qwen4-local`, `UNCANNY_POLYSTRATA_URL` по умолчанию `http://127.0.0.1:8000/v1`, `UNCANNY_POLYSTRATA_MODEL` по умолчанию `qwen4`, ключ опционален) + выбор в UI; health-check через `check_agent_provider` в меню модели (`GET /models`).
 
 ### P2 — «суперспособности»
 
 - [x] MCP client (stdio JSON-RPC: initialize, tools/list, tools/call; конфиг `workspace/.uncanny-mcp.json`, обязательный `allow_tools`, таймаут 10 с, тест с mock Node-сервером).
 - [ ] Browser/computer-use через MCP (по разрешению).
-- [ ] Субагенты (free/OmniRoute) + `schedule_task`.
-- [ ] Стриминг ответов, таймлайн шагов, визуализация инструментов в UI.
+- [x] `schedule_task` / `list_scheduled` / `cancel_scheduled`: отложенные задачи в `workspace/.uncanny-schedules.json`, фоновый таймер в shell (каждые 10 с) шлёт `agent-reminder`, AgentShell автоматически запускает prompt (очередь, если агент занят). Субагенты — не делались.
+- [x] Прогресс шагов и результаты инструментов в UI (панель `.agent-progress`), live-события `agent-progress`; стриминг токенов не делался.
 - [ ] Бенчмарки на реальной Qwen4-35B-A3B/PolyStrata, сравнение качества и
   скорости; тюнинг reasoning_effort/контекста.
 
