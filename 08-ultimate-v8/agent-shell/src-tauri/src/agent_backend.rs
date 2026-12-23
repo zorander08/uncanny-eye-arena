@@ -2266,6 +2266,11 @@ fn apply_qwen4_body_defaults(body: &mut Value, model: &str) {
     body["chat_template_kwargs"] = json!({"preserve_thinking": false});
 }
 
+fn is_transient_router_error(err: &str) -> bool {
+    const TRANSIENT: [&str; 6] = ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "HTTP 529", "Нет соединения"];
+    TRANSIENT.iter().any(|prefix| err.contains(prefix))
+}
+
 fn router_chat_with_fallback(
     base: &str,
     key: &str,
@@ -2276,6 +2281,12 @@ fn router_chat_with_fallback(
     let attempt = match router_chat_message(base, key, preferred, messages, tools) {
         Err(err) if err.contains("429") && preferred != "auto/best-free" => {
             router_chat_message(base, key, "auto/best-free", messages, tools)
+        }
+        Err(err) if is_transient_router_error(&err) => {
+            // Local Qwen4/PolyStrata may still be loading shards or briefly
+            // unavailable: wait once and retry the same request.
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            router_chat_message(base, key, preferred, messages, tools)
         }
         other => other,
     };
@@ -3391,5 +3402,16 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         let _ = fs::remove_file(workspace_dir().unwrap().join(".uncanny-sessions").join(format!("{}.jsonl", safe)));
         assert!(load_session_history("").as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn transient_router_errors_are_classified() {
+        assert!(is_transient_router_error("HTTP 503"));
+        assert!(is_transient_router_error("HTTP 502"));
+        assert!(is_transient_router_error("Нет соединения с провайдером"));
+        assert!(!is_transient_router_error("HTTP 429"));
+        assert!(!is_transient_router_error("HTTP 400"));
+        assert!(!is_transient_router_error("Истекло время ожидания ответа"));
+        assert!(!is_transient_router_error("не задан UNCANNY_LOCAL_API_KEY"));
     }
 }
