@@ -375,17 +375,17 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 ### P0 — «руки и ноги» (эта и следующая ночь, ветка autonomous)
 
 - [x] Ресерч Qwen4/PolyStrata, план (этот файл).
-- [ ] Расширить workspace за пределы Desktop: `UNCANNY_WORKSPACE` (по
-  умолчанию `%USERPROFILE%/UncannyWorkspace`), безопасные пути.
-- [ ] Реестр инструментов (единый `execute_tool_value` + схемы): `fs_list`,
+- [x] Расширить workspace за пределы Desktop: `UNCANNY_WORKSPACE` (по
+  умолчанию `%USERPROFILE%/uncanny-eye-workspace`), безопасные пути.
+- [x] Реестр инструментов (единый `execute_tool_value` + схемы): `fs_list`,
   `fs_read`, `fs_write`, `fs_append`, `fs_delete`, `grep`, `mkdir`,
   `shell_run` (с deny-list), `fetch_url`, `desktop_*`, `todo_write`.
-- [ ] Нативный OpenAI `tools`-цикл + XML fallback; до 12 раундов; остановка
-  по `run_token`/таймауту; защита от циклов.
-- [ ] ContextManager: лимиты tool-output, artifacts, rolling summary,
-  сериализация сессий в Rust.
-- [ ] Тесты: расширить shell-тесты (минимум 20), mock LLM server с
-  tool_calls, сценарии из §4 (без реальной модели).
+- [x] Нативный OpenAI `tools`-цикл + XML fallback; до 12 раундов; защита от
+  циклов; таймаут 180 с (cancel token в UI — этап P1).
+- [x] ContextManager: лимиты tool-output, artifacts в `.uncanny-artifacts/`,
+  rolling summary в `context()`. Сериализация сессий в Rust — этап P1.
+- [ ] Тесты: расширить shell-тесты (минимум 20; сейчас 16), mock LLM
+  transport с tool_calls уже есть; добавить сценарии из §4.
 - [ ] Обновить `AGENT_SYSTEM_PROMPT.md`, skills, `AGENT_SHELL.md`, README.
 
 ### P1 — «мозг и память»

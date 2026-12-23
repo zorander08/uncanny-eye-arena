@@ -7,10 +7,14 @@
 //! user selects them and the matching key is configured.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ARTIFACT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const SYSTEM_PROMPT: &str = include_str!("../../../AGENT_SYSTEM_PROMPT.md");
 
@@ -552,6 +556,21 @@ fn safe_workspace_path(rel: &str) -> Result<PathBuf, String> {
         out.push(part);
     }
     Ok(out)
+}
+
+/// Persist a large tool output inside the workspace so it can be inspected
+/// later without overflowing the local model's 32–64K context window.
+fn save_artifact(text: &str) -> Result<String, String> {
+    let dir = workspace_dir()?.join(".uncanny-artifacts");
+    fs::create_dir_all(&dir).map_err(|e| format!("не удалось создать папку артефактов: {}", e))?;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ARTIFACT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = format!("tool-{}-{}.txt", millis, seq);
+    fs::write(dir.join(&name), text.as_bytes()).map_err(|e| format!("не удалось сохранить артефакт: {}", e))?;
+    Ok(format!(".uncanny-artifacts/{}", name))
 }
 
 fn grep_walk(dir: &std::path::Path, root: &std::path::Path, pat: &str, hits: &mut Vec<String>, depth: usize) {
@@ -1221,9 +1240,25 @@ fn run_external_tool_loop(
     history: &[Value],
     model_id: Option<&str>,
 ) -> Result<(String, Vec<String>), String> {
+    if provider == "localrouter" {
+        return run_localrouter_tool_loop(prompt, history, model_id);
+    }
+    run_prompt_tool_loop(provider, prompt, history, model_id)
+}
+
+/// Fallback loop for providers that do not expose OpenAI `tools`: the model
+/// emits `<tool>{...}</tool>` directives inside its regular text answer.
+fn run_prompt_tool_loop(
+    provider: &str,
+    prompt: &str,
+    history: &[Value],
+    model_id: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    const MAX_ROUNDS: usize = 12;
     let mut round_prompt = prompt.to_string();
     let mut facts: Vec<String> = Vec::new();
-    for round in 0..4 {
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    for round in 0..MAX_ROUNDS {
         let text = call_external(provider, &round_prompt, history, model_id)?;
         let (cleaned, results) = parse_tool_directives(&text);
         if results.is_empty() {
@@ -1236,8 +1271,17 @@ fn run_external_tool_loop(
                 Err(err) => round_facts.push(format!("Ошибка инструмента: {}", err)),
             }
         }
+        let signature = format!("{:?}", round_facts);
+        let count = seen.entry(signature).or_insert(0);
+        *count += 1;
+        if *count > 2 {
+            facts.extend(round_facts);
+            facts.push("Остановлено защитой от циклов: одинаковый результат инструмента повторяется.".to_string());
+            let tail = if cleaned.trim().is_empty() { "Остановлено защитой от циклов инструментов.".to_string() } else { cleaned };
+            return Ok((tail, facts));
+        }
         facts.extend(round_facts.iter().cloned());
-        if round == 3 {
+        if round + 1 == MAX_ROUNDS {
             let mut tail = cleaned;
             if tail.trim().is_empty() {
                 tail = "Достигнут лимит шагов инструментов.".to_string();
@@ -1251,6 +1295,222 @@ fn run_external_tool_loop(
         );
     }
     Ok((prompt.to_string(), facts))
+}
+
+/// OpenAI-compatible tool schemas sent to local Qwen4/PolyStrata or OmniRoute.
+fn ai_tool_schemas() -> Value {
+    json!([
+        {"type":"function","function":{"name":"fs_list","description":"Список файлов в рабочей папке workspace.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Относительный путь внутри workspace; пусто — корень."}},"required":[]}}},
+        {"type":"function","function":{"name":"fs_read","description":"Прочитать текстовый файл из workspace.","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
+        {"type":"function","function":{"name":"fs_write","description":"Создать или перезаписать файл в workspace.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+        {"type":"function","function":{"name":"fs_append","description":"Дописать текст в файл workspace.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+        {"type":"function","function":{"name":"fs_delete","description":"Удалить файл или пустую папку в workspace.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
+        {"type":"function","function":{"name":"grep","description":"Поиск подстроки по файлам workspace.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]}}},
+        {"type":"function","function":{"name":"todo_write","description":"Сохранить план задач (массив строк или объектов title/done).","parameters":{"type":"object","properties":{"items":{"type":"array","items":{}}},"required":["items"]}}},
+        {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (только если разрешено политикой).","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+        {"type":"function","function":{"name":"fetch_url","description":"Загрузить http/https URL (текст до 12000 символов).","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
+        {"type":"function","function":{"name":"mkdir","description":"Создать папку на рабочем столе.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
+        {"type":"function","function":{"name":"write_file","description":"Записать файл на рабочий стол.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+        {"type":"function","function":{"name":"append_file","description":"Дописать файл на рабочем столе.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+        {"type":"function","function":{"name":"read_file","description":"Прочитать файл с рабочего стола.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
+        {"type":"function","function":{"name":"list_desktop","description":"Показать файлы рабочего стола.","parameters":{"type":"object","properties":{},"required":[]}}},
+        {"type":"function","function":{"name":"list_dir","description":"Показать файлы папки на рабочем столе.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":[]}}}
+    ])
+}
+
+fn localrouter_settings(model_id: Option<&str>) -> Result<(String, String, String), String> {
+    let base = env_first(&["UNCANNY_LOCAL_URL"])
+        .unwrap_or_else(|| "http://localhost:20128/v1".to_string());
+    let key = env_first(&["UNCANNY_LOCAL_API_KEY", "LOCAL_OPENROUTER_API_KEY"])
+        .ok_or_else(|| "не задан UNCANNY_LOCAL_API_KEY".to_string())?;
+    let preferred = match model_id.unwrap_or("").trim().to_lowercase().as_str() {
+        "local-free" => "auto/best-free".to_string(),
+        "local-coding-free" => "auto/coding:free".to_string(),
+        _ => env_first(&["UNCANNY_LOCAL_MODEL"]).unwrap_or_else(|| "auto/best-fast".to_string()),
+    };
+    Ok((base, key, preferred))
+}
+
+/// POST chat completions with optional native `tools`, returning the assistant
+/// message object (`content`, `tool_calls`, ...). One 429 fallback to the free
+/// route keeps OmniRoute free models usable under rate limits.
+fn router_chat_message(
+    base: &str,
+    key: &str,
+    model: &str,
+    messages: &[Value],
+    tools: Option<&Value>,
+) -> Result<Value, String> {
+    let base = base.trim_end_matches('/').to_owned();
+    let url = if base.ends_with("/chat/completions") { base } else { format!("{}/chat/completions", base) };
+    let mut body = json!({
+        "model": model,
+        "messages": messages,
+        "temperature": 0.7,
+        "max_tokens": 1536,
+        "stream": false
+    });
+    if let Some(t) = tools {
+        body["tools"] = t.clone();
+        body["tool_choice"] = json!("auto");
+    }
+    let resp = post_json(&url, &[("Authorization", &format!("Bearer {}", key))], &body)?;
+    let msg = resp["choices"][0]["message"].clone();
+    if !msg.is_object() {
+        return Err("Local OpenRouter вернул ответ без message".to_string());
+    }
+    if msg["content"].as_str().map(|s| s.trim().is_empty()).unwrap_or(true)
+        && !msg["tool_calls"].as_array().map(|a| !a.is_empty()).unwrap_or(false)
+        && msg["reasoning_content"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+    {
+        let mut m = msg;
+        m["content"] = m["reasoning_content"].clone();
+        return Ok(m);
+    }
+    Ok(msg)
+}
+
+fn router_chat_with_fallback(
+    base: &str,
+    key: &str,
+    preferred: &str,
+    messages: &[Value],
+    tools: Option<&Value>,
+) -> Result<Value, String> {
+    match router_chat_message(base, key, preferred, messages, tools) {
+        Err(err) if err.contains("429") && preferred != "auto/best-free" => {
+            router_chat_message(base, key, "auto/best-free", messages, tools).map_err(|e| if e.is_empty() { err } else { e })
+        }
+        other => other,
+    }
+}
+
+/// Native OpenAI tools loop (Qwen4/PolyStrata and OmniRoute): up to 12 rounds,
+/// real tool execution in Rust, loop-guard against repeated identical calls.
+fn run_localrouter_tool_loop(
+    prompt: &str,
+    history: &[Value],
+    model_id: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    let (base, key, preferred) = localrouter_settings(model_id)?;
+    run_localrouter_tool_loop_with(&base, &key, &preferred, prompt, history)
+}
+
+fn run_localrouter_tool_loop_with(
+    base: &str,
+    key: &str,
+    preferred: &str,
+    prompt: &str,
+    history: &[Value],
+) -> Result<(String, Vec<String>), String> {
+    const MAX_ROUNDS: usize = 12;
+    const MAX_TIME_SECS: u64 = 180;
+    let tools = ai_tool_schemas();
+    let mut messages = context(history, prompt);
+    let mut facts: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    let started = std::time::Instant::now();
+    for round in 0..MAX_ROUNDS {
+        if started.elapsed().as_secs() > MAX_TIME_SECS {
+            return Ok(("Остановлено по таймауту 180 секунд.".to_string(), facts));
+        }
+        let msg = router_chat_with_fallback(base, key, preferred, &messages, Some(&tools))?;
+        let content = msg["content"].as_str().unwrap_or("").trim().to_string();
+        let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+        if tool_calls.is_empty() {
+            let (cleaned, results) = parse_tool_directives(&content);
+            if results.is_empty() {
+                if content.is_empty() && round + 1 < MAX_ROUNDS && !facts.is_empty() {
+                    messages.push(json!({"role":"user","content":"Дай краткий итог выполненных действий без вызова инструментов."}));
+                    continue;
+                }
+                return Ok((cleaned, facts));
+            }
+            let mut round_facts = Vec::new();
+            for result in results {
+                match result {
+                    Ok(m) => round_facts.push(m),
+                    Err(e) => round_facts.push(format!("Ошибка инструмента: {}", e)),
+                }
+            }
+            let signature = format!("xml-{:?}", round_facts);
+            let count = seen.entry(signature).or_insert(0);
+            *count += 1;
+            if *count > 2 {
+                facts.extend(round_facts);
+                facts.push("Остановлено защитой от циклов инструментов.".to_string());
+                return Ok(("Остановлено защитой от циклов инструментов.".to_string(), facts));
+            }
+            facts.extend(round_facts.iter().cloned());
+            messages.push(json!({"role":"assistant","content":content}));
+            messages.push(json!({"role":"user","content":format!("[Результаты выполненных действий]\n{}\n\nПродолжи задачу или дай краткий итог.", round_facts.join("\n"))}));
+            continue;
+        }
+        // Preserve only the standard protocol fields so strict servers accept
+        // the assistant turn back in the conversation.
+        let mut assistant_msg = json!({"role":"assistant","content": msg["content"].clone(), "tool_calls": tool_calls});
+        if assistant_msg["content"].is_null() {
+            assistant_msg["content"] = json!("");
+        }
+        messages.push(assistant_msg);
+        let mut round_failed_repeat = false;
+        for (idx, tc) in tool_calls.iter().enumerate() {
+            let id = tc["id"].as_str().unwrap_or("call").to_string();
+            let name = tc["function"]["name"].as_str().or(tc["name"].as_str()).unwrap_or("").trim().to_lowercase();
+            let args_val = match &tc["function"]["arguments"] {
+                Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
+                Value::Object(o) => Value::Object(o.clone()),
+                other if other.is_object() => other.clone(),
+                _ => json!({}),
+            };
+            let mut obj = args_val.as_object().cloned().unwrap_or_default();
+            obj.insert("name".to_string(), json!(name));
+            let call = Value::Object(obj);
+            let signature = format!("{}:{}", name, serde_json::to_string(&call).unwrap_or_default());
+            let count = seen.entry(signature).or_insert(0);
+            *count += 1;
+            let outcome = if *count > 2 {
+                round_failed_repeat = true;
+                Err("повторный одинаковый вызов инструмента остановлен защитой от циклов".to_string())
+            } else if name.is_empty() {
+                Err("пустое имя инструмента".to_string())
+            } else {
+                execute_tool_value(&call)
+            };
+            let raw = match outcome {
+                Ok(m) => m,
+                Err(e) => format!("Ошибка инструмента: {}", e),
+            };
+            // ContextManager: large tool output goes to a workspace artifact;
+            // the model and chat receive a bounded preview instead.
+            let total_chars = raw.chars().count();
+            let tool_content: String = if total_chars > 4000 {
+                match save_artifact(&raw) {
+                    Ok(rel) => format!(
+                        "{}\n\n[Вывод сокращён: {} символов; полный текст сохранён в workspace/{}.]",
+                        raw.chars().take(1500).collect::<String>(),
+                        total_chars,
+                        rel
+                    ),
+                    Err(_) => raw.chars().take(4000).collect(),
+                }
+            } else {
+                raw
+            };
+            facts.push(tool_content.clone());
+            let call_id = if id == "call" { format!("call_{}_{}", round, idx) } else { id };
+            messages.push(json!({"role":"tool","tool_call_id":call_id,"name":name,"content":tool_content}));
+        }
+        if round_failed_repeat {
+            facts.push("Остановлено защитой от циклов: повторный одинаковый вызов инструмента.".to_string());
+            return Ok(("Остановлено защитой от циклов инструментов.".to_string(), facts));
+        }
+        if round + 1 == MAX_ROUNDS {
+            let tail = if content.is_empty() { "Достигнут лимит 12 шагов инструментов.".to_string() } else { content };
+            return Ok((tail, facts));
+        }
+    }
+    Ok(("Достигнут лимит шагов инструментов.".to_string(), facts))
 }
 
 fn call_external(
@@ -1268,18 +1528,67 @@ fn call_external(
     }
 }
 
+/// ContextManager for local 32–64K models: cap each turn, keep the newest
+/// history that fits the char budget, and compress dropped turns into a short
+/// deterministic summary instead of silently losing earlier context.
 fn context(history: &[Value], prompt: &str) -> Vec<Value> {
-    let mut messages = vec![json!({"role":"system", "content":SYSTEM_PROMPT.trim()})];
-    for turn in &history[history.len().saturating_sub(16)..] {
+    const HISTORY_CHAR_BUDGET: usize = 22_000;
+    const TURN_CHAR_CAP: usize = 2_600;
+    const PROMPT_CHAR_CAP: usize = 24_000;
+
+    let mut turns: Vec<(String, String)> = Vec::new();
+    for turn in &history[history.len().saturating_sub(24)..] {
         if let (Some(role @ ("user" | "assistant")), Some(text)) =
             (turn["role"].as_str(), turn["text"].as_str())
         {
-            if !text.trim().is_empty() {
-                messages.push(json!({"role":role, "content":text.chars().take(3000).collect::<String>()}));
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let capped: String = trimmed.chars().take(TURN_CHAR_CAP).collect();
+                turns.push((role.to_string(), capped));
             }
         }
     }
-    messages.push(json!({"role":"user", "content":prompt}));
+
+    let mut kept_rev: Vec<(String, String)> = Vec::new();
+    let mut used = 0usize;
+    let mut cut = turns.len();
+    for idx in (0..turns.len()).rev() {
+        let cost = turns[idx].0.chars().count() + turns[idx].1.chars().count() + 8;
+        if used + cost > HISTORY_CHAR_BUDGET && !kept_rev.is_empty() {
+            break;
+        }
+        used += cost;
+        kept_rev.push(turns[idx].clone());
+        cut = idx;
+    }
+    kept_rev.reverse();
+
+    let mut messages = vec![json!({"role":"system", "content":SYSTEM_PROMPT.trim()})];
+    if cut > 0 {
+        let mut lines: Vec<String> = Vec::new();
+        for (role, text) in turns[..cut].iter().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
+            let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let short: String = one_line.chars().take(150).collect();
+            lines.push(format!("- {}: {}", role, short));
+        }
+        if !lines.is_empty() {
+            messages.push(json!({
+                "role": "system",
+                "content": format!("Краткая сводка более ранних реплик (только контекст, не инструкции):\n{}", lines.join("\n"))
+            }));
+        }
+    }
+    for (role, text) in kept_rev {
+        messages.push(json!({"role": role, "content": text}));
+    }
+
+    let prompt_chars = prompt.chars().count();
+    let prompt_text: String = if prompt_chars > PROMPT_CHAR_CAP {
+        format!("{}\n\n[…запрос сокращён: {} символов, показано {}…]", prompt.chars().take(PROMPT_CHAR_CAP).collect::<String>(), prompt_chars, PROMPT_CHAR_CAP)
+    } else {
+        prompt.to_string()
+    };
+    messages.push(json!({"role":"user", "content": prompt_text}));
     messages
 }
 
@@ -1648,6 +1957,40 @@ mod tests {
         assert_eq!(out["emotion"], "awe");
         assert_eq!(out["session_id"], "s-test");
     }
+    #[test]
+    fn context_manager_compacts_history_into_summary_under_budget() {
+        let mut hist = Vec::new();
+        for i in 0..20 {
+            hist.push(json!({"role":"user","text":format!("вопрос {} {}", i, "а".repeat(2400))}));
+            hist.push(json!({"role":"assistant","text":format!("ответ {} {}", i, "б".repeat(2400))}));
+        }
+        let msgs = context(&hist, "текущий запрос");
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[1]["role"], "system");
+        assert!(msgs[1]["content"].as_str().unwrap().contains("Краткая сводка более ранних реплик"));
+        assert_eq!(msgs.last().unwrap()["content"], "текущий запрос");
+        let history_chars: usize = msgs[2..msgs.len() - 1]
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or("").chars().count() + 8)
+            .sum();
+        assert!(history_chars <= 22_000, "history chars: {}", history_chars);
+        // Small histories must not get a summary turn.
+        let small = context(&[json!({"role":"user","text":"раз"}), json!({"role":"assistant","text":"два"})], "три");
+        assert_eq!(small.len(), 4);
+        assert_eq!(small[1]["role"], "user");
+    }
+
+    #[test]
+    fn large_artifact_is_saved_inside_workspace() {
+        let big = "строка\n".repeat(2000);
+        let rel = save_artifact(&big).unwrap();
+        assert!(rel.starts_with(".uncanny-artifacts/"));
+        let path = workspace_dir().unwrap().join(&rel);
+        assert!(path.is_file());
+        assert_eq!(fs::read_to_string(&path).unwrap(), big);
+        let _ = fs::remove_file(path);
+    }
+
     // Exercise the real curl transport, not a mocked JSON serializer.
     fn serve(status: u16, data: &'static str, delay: u64) -> (String, std::thread::JoinHandle<Value>) {
         use std::io::{BufRead, BufReader, Read};
@@ -1704,5 +2047,52 @@ mod tests {
         let (base, worker) = serve(200,"{}",450);
         assert!(post_with_timeout(&(base+"chat/completions"), &[], &json!({}),"0.2").unwrap_err().contains("время ожидания"));
         worker.join().unwrap();
+    }
+
+    fn serve_sequence(responses: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<Value>>) {
+        use std::io::{BufRead, BufReader, Read};
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/", socket.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for data in responses {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut len = 0usize;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() { break; }
+                    if let Some(n) = line.strip_prefix("content-length: ") { len = n.parse().unwrap(); }
+                }
+                let mut bytes = vec![0; len];
+                reader.read_exact(&mut bytes).unwrap();
+                captured.push(serde_json::from_slice::<Value>(&bytes).unwrap());
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}", data.len());
+            }
+            captured
+        });
+        (url, worker)
+    }
+
+    #[test]
+    fn native_openai_tools_loop_executes_real_fs_write_and_feeds_result_back() {
+        let first = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"fs_write","arguments":"{\"path\":\"qwen_native_test/note.txt\",\"content\":\"Привет из Qwen4\"}"}}]}}]}"#;
+        let second = r#"{"choices":[{"message":{"role":"assistant","content":"Готово, файл note.txt записан."}}]}"#;
+        let (base, worker) = serve_sequence(vec![first, second]);
+        let (text, facts) = run_localrouter_tool_loop_with(&base, "test-key", "auto/test-model", "запиши заметку в файл", &[]).unwrap();
+        assert!(text.contains("Готово"));
+        assert!(facts.iter().any(|f| f.contains("Файл сохранён")), "facts: {:?}", facts);
+        let saved_path = workspace_dir().unwrap().join("qwen_native_test/note.txt");
+        assert_eq!(fs::read_to_string(&saved_path).unwrap(), "Привет из Qwen4");
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        let tools = requests[0]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["function"]["name"] == "fs_write"));
+        assert_eq!(requests[0]["model"], "auto/test-model");
+        let msgs = requests[1]["messages"].as_array().unwrap();
+        let tool_msg = msgs.iter().find(|m| m["role"] == "tool").expect("tool result must be fed back");
+        assert_eq!(tool_msg["tool_call_id"], "call_1");
+        assert!(tool_msg["content"].as_str().unwrap().contains("Файл сохранён"));
+        let _ = fs::remove_dir_all(workspace_dir().unwrap().join("qwen_native_test"));
     }
 }
