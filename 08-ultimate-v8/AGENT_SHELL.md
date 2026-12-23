@@ -63,3 +63,8 @@ cargo run --locked --manifest-path agent-shell/src-tauri/Cargo.toml
 
 В меню модели кнопка проверки (Tauri-команда check_agent_provider, GET /models) показывает доступность выбранного маршрута: OmniRoute (uto/best-fast/uto/best-free), Qwen4/PolyStrata (127.0.0.1:8000, env UNCANNY_POLYSTRATA_URL), Ollama (/api/tags), а также наличие ключей Gemini/OpenAI. Ключи и тела ошибок провайдера не возвращаются в UI.
 
+
+## P1: подтверждение опасных действий (permission gate)
+
+Перед s_delete, shell_run и изменяющими git_action (commit/add/init) Rust-бэкенд отправляет событие gent-permission и ждёт до 90 секунд ответа из диалога AgentShell (gent_permission: Разрешить/Отклонить) через команду espond_agent_permission. Без UI-приёмника (тесты, headless) и при UNCANNY_AUTO_APPROVE=1 проверка прозрачна. Каждый вызов инструмента пишется в .uncanny-audit.jsonl. 27 Rust-тестов.
+

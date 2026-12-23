@@ -256,12 +256,19 @@ async fn run_agent_prompt(
         agent_backend::set_progress_sink(Some(Box::new(move |message: &str| {
             let _ = emitter.emit("agent-progress", json!({ "message": message }));
         })));
+        let permission_emitter = app.clone();
+        agent_backend::set_permission_sink(Some(Box::new(move |payload: &str| {
+            if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                let _ = permission_emitter.emit("agent-permission", value);
+            }
+        })));
         let result = agent_backend::run(
             &prompt,
             session_id.as_deref(),
             model.as_deref(),
             history.as_deref().unwrap_or_default(),
         );
+        agent_backend::set_permission_sink(None);
         agent_backend::set_progress_sink(None);
         result
     })
@@ -272,6 +279,11 @@ async fn run_agent_prompt(
 #[tauri::command]
 fn cancel_agent_prompt() {
     agent_backend::cancel_current();
+}
+
+#[tauri::command]
+fn respond_agent_permission(id: String, allow: bool) -> bool {
+    agent_backend::respond_permission(&id, allow)
 }
 
 #[tauri::command]
@@ -405,6 +417,7 @@ fn main() {
             quit_shell,
             run_agent_prompt,
             cancel_agent_prompt,
+            respond_agent_permission,
             check_agent_provider
         ])
         .run(tauri::generate_context!())

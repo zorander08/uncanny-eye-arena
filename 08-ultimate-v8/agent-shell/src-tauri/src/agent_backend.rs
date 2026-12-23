@@ -38,6 +38,112 @@ fn emit_progress(message: &str) {
     }
 }
 
+// --- Confirmation gate for destructive tools -------------------------------
+// Read-only tools run immediately. Before `fs_delete`, `shell_run` or mutating
+// `git_action`, when the UI has installed a permission sink, the backend emits
+// `agent-permission` (id, tool, detail) and waits up to 90 seconds for
+// `respond_permission`. Tests/headless runs without a sink keep working.
+// `UNCANNY_AUTO_APPROVE=1` bypasses prompts for trusted automation.
+pub type PermissionSink = Box<dyn Fn(&str) + Send + Sync>;
+static PERMISSION_SINK: OnceLock<Mutex<Option<PermissionSink>>> = OnceLock::new();
+static PENDING_PERMISSIONS: OnceLock<Mutex<HashMap<String, mpsc::Sender<bool>>>> = OnceLock::new();
+static PERMISSION_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn set_permission_sink(sink: Option<PermissionSink>) {
+    let holder = PERMISSION_SINK.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = holder.lock() {
+        *guard = sink;
+    }
+}
+
+pub fn respond_permission(id: &str, allow: bool) -> bool {
+    let Some(holder) = PENDING_PERMISSIONS.get() else { return false; };
+    let Ok(mut guard) = holder.lock() else { return false; };
+    match guard.remove(id) {
+        Some(tx) => tx.send(allow).is_ok(),
+        None => false,
+    }
+}
+
+fn emit_permission(payload: &str) {
+    if let Some(holder) = PERMISSION_SINK.get() {
+        if let Ok(guard) = holder.lock() {
+            if let Some(cb) = guard.as_ref() {
+                cb(payload);
+            }
+        }
+    }
+}
+
+fn permission_sink_installed() -> bool {
+    PERMISSION_SINK
+        .get()
+        .and_then(|h| h.lock().ok().map(|g| g.is_some()))
+        .unwrap_or(false)
+}
+
+fn tool_needs_permission(name: &str, value: &Value) -> bool {
+    match name {
+        "fs_delete" | "shell_run" => true,
+        "git_action" => matches!(
+            value["action"].as_str().unwrap_or("").trim().to_lowercase().as_str(),
+            "commit" | "add" | "init"
+        ),
+        _ => false,
+    }
+}
+
+fn permission_detail(name: &str, value: &Value) -> String {
+    let detail = match name {
+        "shell_run" => value["command"].as_str().unwrap_or("").to_string(),
+        "fs_delete" => value["path"].as_str().unwrap_or("").to_string(),
+        "git_action" => {
+            let action = value["action"].as_str().unwrap_or("");
+            let msg = value["message"].as_str().unwrap_or("");
+            if msg.is_empty() { action.to_string() } else { format!("{action}: {msg}") }
+        }
+        _ => value.to_string(),
+    };
+    detail.chars().take(400).collect()
+}
+
+fn request_permission(name: &str, value: &Value) -> Result<(), String> {
+    let auto = std::env::var("UNCANNY_AUTO_APPROVE")
+        .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if auto || !permission_sink_installed() {
+        return Ok(());
+    }
+    let id = format!("perm-{}", PERMISSION_SEQ.fetch_add(1, Ordering::SeqCst));
+    let (tx, rx) = mpsc::channel();
+    PENDING_PERMISSIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| "Подтверждение недоступно".to_string())?
+        .insert(id.clone(), tx);
+    let payload = json!({"id": id, "tool": name, "detail": permission_detail(name, value)}).to_string();
+    emit_permission(&payload);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        if cancel_requested() {
+            if let Some(h) = PENDING_PERMISSIONS.get() { if let Ok(mut g) = h.lock() { g.remove(&id); } }
+            return Err("Остановлено пользователем.".into());
+        }
+        if std::time::Instant::now() >= deadline {
+            if let Some(h) = PENDING_PERMISSIONS.get() { if let Ok(mut g) = h.lock() { g.remove(&id); } }
+            return Err("Подтверждение не получено: действие отменено.".into());
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(true) => return Ok(()),
+            Ok(false) => return Err("Действие отклонено пользователем.".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("Подтверждение недоступно: действие отменено.".into());
+            }
+        }
+    }
+}
+
 static ARTIFACT_SEQ: AtomicU64 = AtomicU64::new(1);
 static CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
 
@@ -846,6 +952,13 @@ fn audit_tool_call(name: &str, value: &Value, outcome: &Result<String, String>) 
 
 fn execute_tool_value(value: &Value) -> Result<String, String> {
     let name = value["name"].as_str().unwrap_or("").trim().to_lowercase();
+    if tool_needs_permission(&name, value) {
+        if let Err(err) = request_permission(&name, value) {
+            let outcome: Result<String, String> = Err(err);
+            audit_tool_call(&name, value, &outcome);
+            return outcome;
+        }
+    }
     let outcome = execute_tool_inner(&name, value);
     audit_tool_call(&name, value, &outcome);
     outcome
@@ -2932,5 +3045,21 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         assert!(request_line.starts_with("get /v1/models "), "request: {request_line}");
         assert!(authorized, "health check must send Authorization");
         true
+    }
+
+    #[test]
+    fn permission_policy_only_gates_destructive_tools() {
+        assert!(tool_needs_permission("fs_delete", &json!({"name":"fs_delete","path":"x"})));
+        assert!(tool_needs_permission("shell_run", &json!({"name":"shell_run","command":"dir"})));
+        assert!(tool_needs_permission("git_action", &json!({"name":"git_action","action":"commit","message":"m"})));
+        assert!(!tool_needs_permission("git_action", &json!({"name":"git_action","action":"status"})));
+        assert!(!tool_needs_permission("fs_read", &json!({"name":"fs_read","path":"x"})));
+        assert!(!tool_needs_permission("fs_write", &json!({"name":"fs_write","path":"x"})));
+        assert!(!respond_permission("missing-id", true));
+        let detail = permission_detail("shell_run", &json!({"command":"echo test"}));
+        assert_eq!(detail, "echo test");
+        // Without a UI sink installed the gate is transparent (headless/tests).
+        assert!(!permission_sink_installed());
+        assert!(request_permission("shell_run", &json!({"command":"echo test"})).is_ok());
     }
 }

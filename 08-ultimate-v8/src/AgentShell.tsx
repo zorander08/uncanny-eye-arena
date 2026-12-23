@@ -310,6 +310,7 @@ export function AgentShell() {
   const [micNote, setMicNote] = useState('');
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [progressSteps, setProgressSteps] = useState<string[]>([]);
+  const [permission, setPermission] = useState<{ id: string; tool: string; detail: string } | null>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const eyeRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -437,6 +438,7 @@ export function AgentShell() {
     let unsubVoice: (() => void) | null = null;
     let unlistenCursor: (() => void) | null = null;
     let unlistenProgress: (() => void) | null = null;
+    let unlistenPermission: (() => void) | null = null;
 
     const saved = loadSavedConfig();
     EyeController.create(saved ?? undefined)
@@ -509,6 +511,18 @@ export function AgentShell() {
           else un();
         })
         .catch(() => {});
+      tauri.event
+        .listen('agent-permission', (event: { payload?: { id?: unknown; tool?: unknown; detail?: unknown } }) => {
+          const p = event?.payload;
+          if (p && typeof p.id === 'string') {
+            setPermission({ id: p.id, tool: String(p.tool ?? 'tool'), detail: String(p.detail ?? '') });
+          }
+        })
+        .then((un: () => void) => {
+          if (alive) unlistenPermission = un;
+          else un();
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -516,6 +530,7 @@ export function AgentShell() {
       window.removeEventListener('pointermove', onMove);
       unlistenCursor?.();
       unlistenProgress?.();
+      unlistenPermission?.();
       stopReading();
       clearTimeout(returnTimer.current);
       clearTimeout(voiceTimerRef.current);
@@ -579,6 +594,16 @@ export function AgentShell() {
       setHealth({ model: m.id, state: 'fail', text: 'ошибка проверки' });
     }
   }, [native]);
+
+  const answerPermission = useCallback(async (allow: boolean) => {
+    const current = permission;
+    if (!current) return;
+    setPermission(null);
+    const t = (window as any).__TAURI__;
+    try {
+      await t?.core?.invoke?.('respond_agent_permission', { id: current.id, allow });
+    } catch { /* ignore */ }
+  }, [permission]);
 
   const appendMessage = useCallback((sid: string, msg: ChatMessage) => {
     setHistory((prev) => ({ ...prev, [sid]: [...(prev[sid] ?? []), msg] }));
@@ -772,6 +797,7 @@ export function AgentShell() {
     setBusy(false);
     setPendingSession('');
     setProgressSteps([]);
+    setPermission(null);
     holdUntilRef.current = 0;
     stopReading();
     setStatus('Остановлено');
@@ -1520,6 +1546,20 @@ export function AgentShell() {
         )}
 
       </main>
+
+      {permission && (
+        <div className="agent-permission-shade">
+          <div className="agent-permission" role="dialog" aria-modal="true" aria-label="Подтверждение действия">
+            <span className="agent-permission-kicker">Требуется подтверждение</span>
+            <strong>{permission.tool}</strong>
+            <code className="agent-permission-detail">{permission.detail || 'действие в рабочей папке'}</code>
+            <div className="agent-permission-actions">
+              <button type="button" className="agent-permission-deny" onClick={() => void answerPermission(false)}>Отклонить</button>
+              <button type="button" className="agent-permission-allow" onClick={() => void answerPermission(true)}>Разрешить</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
