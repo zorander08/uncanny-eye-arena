@@ -454,3 +454,8 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 - Внутренний аудит `agent_backend.rs`, `AGENT_SYSTEM_PROMPT.md`, `skills/`,
   12 shell-тестов (ветка `main@ac5a423`).
 
+
+## Прогресс 2026-12-23 (ночная автономная смена)
+
+Выполнено в ветке `autonomous/agent-upgrade-2026-12-23`: P0 workspace-инструменты, нативный OpenAI tools-цикл (12 раундов) с ContextManager на 32–64K и artifacts, P1 apply_patch/git_action/load_skill/web_search/MCP stdio-клиент (mcp_list/mcp_call), отмена агента (cancel_agent_prompt), JSONL-журнал сессий, live progress шагов в UI, аудит вызовов инструментов, health-check провайдеров в меню модели, подтверждение опасных действий (fs_delete/shell_run/git commit) через event agent-permission и диалог AgentShell, индикатор бюджета контекста в топбаре (Qwen4 32K / 64K). Тесты: shell Rust 27, Node 14. Откат: main ac5a423 или checkpoint-* теги.
+

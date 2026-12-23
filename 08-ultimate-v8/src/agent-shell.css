@@ -1122,3 +1122,26 @@
 .agent-permission-allow:hover { background: #2f66df; }
 @keyframes agentPermissionFade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes agentPermissionIn { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+
+/* Local-context budget meter in the top bar (Qwen4 32K vs cloud 64K). */
+.agent-context-meter {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid rgba(122, 145, 196, .18);
+  border-radius: 7px;
+  background: rgba(124, 148, 200, .07);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  letter-spacing: .02em;
+  color: #8fa1c7;
+  white-space: nowrap;
+}
+.agent-context-meter.is-high {
+  border-color: rgba(215, 163, 90, .45);
+  color: #e2bd83;
+}
+@media (max-width: 860px) {
+  .agent-context-meter { display: none; }
+}

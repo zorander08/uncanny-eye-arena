@@ -576,6 +576,14 @@ export function AgentShell() {
   );
 
   const modelInfo = AGENT_MODELS.find((m) => m.id === model) ?? AGENT_MODELS[0];
+  const contextUsage = useMemo(() => {
+    const chars = messages.reduce((n, m) => n + m.text.length, 0);
+    // Conservative estimate for Russian text in the Qwen tokenizer (~3 chars/token).
+    const tokens = Math.round(chars / 3);
+    const budget = model.startsWith('qwen4') ? 32768 : 64000;
+    const pct = Math.min(100, Math.round((tokens / budget) * 100));
+    return { tokens, budget, pct };
+  }, [messages, model]);
 
   const checkProvider = useCallback(async (m: AgentModel) => {
     if (!native) { setHealth(null); return; }
@@ -964,6 +972,14 @@ export function AgentShell() {
             <span className="agent-session-title">{activeTitle}</span>
           </div>
           <div className="agent-top-actions">
+            {messages.length > 0 && (
+              <span
+                className={`agent-context-meter${contextUsage.pct >= 70 ? ' is-high' : ''}`}
+                title={`История сессии ~${contextUsage.tokens} токенов из ${contextUsage.budget} (оценка ~3 символа/токен). Старые реплики автоматически сжимаются в краткую сводку.`}
+              >
+                контекст ~{contextUsage.pct}% · {Math.round(contextUsage.budget / 1024)}K
+              </span>
+            )}
             <span role="status" className={`agent-status ${busy ? 'is-busy' : ''}`}>{status}</span>
             <button className="agent-icon-btn" title="Настройки глаза" aria-label="Настройки глаза" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(v => !v)}><SlidersHorizontal size={18}/></button>
             <button className="agent-icon-btn" title="Развернуть глаз" aria-label="Развернуть глаз" aria-pressed={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? <Minimize size={18}/> : <Maximize size={18}/>}</button>
