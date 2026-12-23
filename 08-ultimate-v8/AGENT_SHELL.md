@@ -56,6 +56,10 @@ cargo run --locked --manifest-path agent-shell/src-tauri/Cargo.toml
 - AgentShell subscribes to `agent-progress` and shows up to three latest steps in the `.agent-progress` terminal-style panel above the composer while a request is running.
 - После каждого инструмента backend эмитит строку результата (`Готово: <tool> — <превью до 140 символов>` или `Ошибка: ...`) — шаги видны в панели прогресса, а не только запросы к модели.
 
+## P2: отложенные задачи и субагент
+- `schedule_task` (`prompt`, `in_minutes` 0..10080, до 7 дней), `list_scheduled`, `cancel_scheduled` — хранение в `workspace/.uncanny-schedules.json`; таймер в `main.rs` каждые 10 с забирает созревшие через `take_due_tasks()` и эмитит `agent-reminder`, UI запускает или ставит в очередь.
+- `spawn_task` (`prompt`, `model?`) — субагент с чистым контекстом без инструментов (по умолчанию `local-free` → `auto/best-free`); разрешены `local-free`, `local-coding-free`, `local-router`, `qwen4-local`, `builtin`; prompt до 6000 символов, ответ до 6000 символов, в прогресс идёт `Субагент (<model>) обрабатывает задачу…`; 25 инструментов в схеме.
+
 ## Аудит инструментов и прогресс
 - Каждый вызов `execute_tool_value` пишет строку JSONL в `workspace/.uncanny-audit.jsonl`: время, имя инструмента, аргументы (до 400 символов), ok/error.
 - `run` эмитит `agent-progress` («Принял запрос…», раунды, шаги инструментов, «Готово.»/«Остановлено…»), UI показывает последние шаги.

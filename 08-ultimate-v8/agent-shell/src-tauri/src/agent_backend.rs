@@ -1368,6 +1368,29 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
                 .collect();
             Ok(format!("Запланированные задачи ({}):\n{}", lines.len(), lines.join("\n")))
         }
+        "spawn_task" => {
+            let prompt = value["prompt"].as_str().unwrap_or("").trim();
+            if prompt.is_empty() {
+                return Err("spawn_task: нужен prompt".to_string());
+            }
+            let model = value["model"].as_str().unwrap_or("local-free").trim().to_lowercase();
+            let allowed = ["local-free", "local-coding-free", "local-router", "qwen4-local", "builtin"];
+            if !allowed.contains(&model.as_str()) {
+                return Err(format!("spawn_task: модель {} не разрешена (доступно: {})", model, allowed.join(", ")));
+            }
+            let prompt: String = prompt.chars().take(6000).collect();
+            emit_progress(&format!("Субагент ({}) обрабатывает задачу…", model));
+            if model == "builtin" {
+                let (text, _, _, _) = builtin_reply(&prompt);
+                return Ok(format!("Ответ субагента builtin:\n{}", text));
+            }
+            if cancel_requested() {
+                return Ok("Остановлено пользователем.".to_string());
+            }
+            let text = call_external("localrouter", &prompt, &[], Some(model.as_str()))?;
+            let text: String = text.chars().take(6000).collect();
+            Ok(format!("Ответ субагента {}:\n{}", model, text))
+        }
         "cancel_scheduled" => {
             let id = value["id"].as_str().unwrap_or("").trim();
             if id.is_empty() {
@@ -2084,6 +2107,7 @@ fn ai_tool_schemas() -> Value {
         {"type":"function","function":{"name":"schedule_task","description":"Запланировать отложенную задачу: через in_minutes минут приложение напомнит и выполнит prompt.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"in_minutes":{"type":"number"}},"required":["prompt"]}}},
         {"type":"function","function":{"name":"list_scheduled","description":"Показать запланированные отложенные задачи.","parameters":{"type":"object","properties":{},"required":[]}}},
         {"type":"function","function":{"name":"cancel_scheduled","description":"Отменить запланированную задачу по id.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
+        {"type":"function","function":{"name":"spawn_task","description":"Субагент с чистым контекстом: решает отдельную подзадачу без инструментов и возвращает краткий ответ (по умолчанию OmniRoute Free).","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"model":{"type":"string","description":"local-free | local-coding-free | local-router | qwen4-local | builtin"}},"required":["prompt"]}}},
         {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (только если разрешено политикой).","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
         {"type":"function","function":{"name":"fetch_url","description":"Загрузить http/https URL (текст до 12000 символов).","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
         {"type":"function","function":{"name":"web_search","description":"Веб-поиск через DuckDuckGo HTML (текст результатов до 5000 символов).","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
@@ -3014,10 +3038,21 @@ mod tests {
     }
 
     #[test]
+    fn spawn_task_validates_and_runs_builtin_subagent() {
+        assert!(execute_tool_value(&json!({"name":"spawn_task","prompt":"  "})).is_err());
+        assert!(execute_tool_value(&json!({"name":"spawn_task","prompt":"скажи привет","model":"openai"})).is_err());
+        let out = execute_tool_value(&json!({"name":"spawn_task","prompt":"привет","model":"builtin"})).unwrap();
+        assert!(out.contains("Ответ субагента builtin"), "out: {}", out);
+        let schema = ai_tool_schemas();
+        let names: Vec<&str> = schema.as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+        assert!(names.contains(&"spawn_task"));
+    }
+
+    #[test]
     fn tool_schemas_cover_workspace_desktop_and_shell() {
         let tools = ai_tool_schemas();
         let names: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
-        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","schedule_task","list_scheduled","cancel_scheduled","shell_run","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill","mcp_list","mcp_call"] {
+        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","schedule_task","list_scheduled","cancel_scheduled","spawn_task","shell_run","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill","mcp_list","mcp_call"] {
             assert!(names.contains(&required), "missing schema: {}", required);
         }
     }

@@ -22,7 +22,8 @@
 - `apply_patch` (`path`, `old`, `new`, `replace_all?`) — точечно заменить фрагмент в файле workspace;
 - `git_action` (`action`: init | status | diff | log | add | commit; `message` для commit) — локальные git-операции в workspace; push/reset запрещены;
 - `todo_write` (`items`: массив строк или объектов `{"title":"...","done":false}`) — сохранить план в `.uncanny-todo.json`;
-- `schedule_task` (`prompt`, `in_minutes`) — запланировать отложенную задачу: через N минут приложение напомнит и автоматически выполнит prompt; `list_scheduled` / `cancel_scheduled` (`id`) — посмотреть и отменить.
+- `schedule_task` (`prompt`, `in_minutes`) — запланировать отложенную задачу: через N минут приложение напомнит и автоматически выполнит prompt; `list_scheduled` / `cancel_scheduled` (`id`) — посмотреть и отменить;
+- `spawn_task` (`prompt`, `model?`) — субагент с чистым контекстом без инструментов: возвращает краткий ответ на отдельную подзадачу (по умолчанию OmniRoute Free, можно `builtin` офлайн или `qwen4-local`); полезно для длинных вопросов, чтобы не раздувать основной контекст.
 
 ## Рабочий стол (корень Desktop / OneDrive Desktop)
 - `mkdir` (`path`), `write_file` (`path`,`content`), `append_file` (`path`,`content`), `read_file` (`path`), `list_desktop`, `list_dir` (`path`);
