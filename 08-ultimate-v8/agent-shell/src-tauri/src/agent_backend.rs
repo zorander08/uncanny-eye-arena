@@ -59,6 +59,7 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
         return Err("Пустой запрос.".to_string());
     }
 
+    emit_progress("Принял запрос…");
     // Explicit desktop commands are executed for real in Rust and never handed
     // to the model to merely pretend about. This also works offline and supports
     // compound tasks (e.g. create a folder and put a landing page inside it).
@@ -77,6 +78,7 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
         };
         let output = format!("{}\n\n{}", intro, facts.join("\n"));
         let em = requested_emotion(clean).unwrap_or("focus");
+        emit_progress("Готово.");
         return Ok(json!({
             "output": output,
             "engine": "uncanny-desktop-tool",
@@ -173,6 +175,7 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
         out["output"].as_str().unwrap_or(""),
         out["engine"].as_str().unwrap_or(""),
     );
+    emit_progress("Готово.");
     Ok(out)
 }
 
@@ -818,9 +821,38 @@ fn run_shell_limited(command: &str) -> Result<String, String> {
     Ok(format!("Команда (cwd: {}) завершена с кодом {}:\n{}", workspace.display(), code, truncated))
 }
 
+fn audit_tool_call(name: &str, value: &Value, outcome: &Result<String, String>) {
+    if let Ok(dir) = workspace_dir() {
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join(".uncanny-audit.jsonl");
+        let args: String = value
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(400)
+            .collect();
+        let line = json!({
+            "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+            "tool": name,
+            "args": args,
+            "ok": outcome.is_ok(),
+            "error": outcome.as_ref().err().map(|e| e.chars().take(200).collect::<String>()),
+        });
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{}", line);
+        }
+    }
+}
+
 fn execute_tool_value(value: &Value) -> Result<String, String> {
     let name = value["name"].as_str().unwrap_or("").trim().to_lowercase();
-    match name.as_str() {
+    let outcome = execute_tool_inner(&name, value);
+    audit_tool_call(&name, value, &outcome);
+    outcome
+}
+
+fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
+    match name {
         "mkdir" => {
             let rel = value["path"].as_str().unwrap_or("");
             let target = safe_desktop_path(rel)?;

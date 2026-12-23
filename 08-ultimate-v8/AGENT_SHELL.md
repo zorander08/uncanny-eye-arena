@@ -54,3 +54,7 @@ cargo run --locked --manifest-path agent-shell/src-tauri/Cargo.toml
 ## P2: live progress steps
 - Rust agent backend emits `agent-progress` events during model rounds, tool calls and cancellation; `run_agent_prompt` installs a per-request progress sink tied to the Tauri `AppHandle`.
 - AgentShell subscribes to `agent-progress` and shows up to three latest steps in the `.agent-progress` terminal-style panel above the composer while a request is running.
+
+## Аудит инструментов и прогресс
+- Каждый вызов `execute_tool_value` пишет строку JSONL в `workspace/.uncanny-audit.jsonl`: время, имя инструмента, аргументы (до 400 символов), ok/error.
+- `run` эмитит `agent-progress` («Принял запрос…», раунды, шаги инструментов, «Готово.»/«Остановлено…»), UI показывает последние шаги.
