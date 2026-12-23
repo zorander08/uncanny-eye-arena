@@ -302,6 +302,7 @@ export function AgentShell() {
   const [history, setHistory] = useState<Record<string, ChatMessage[]>>(() => workspace.history);
   const [model, setModel] = useState<string>(loadModel);
   const [modelOpen, setModelOpen] = useState(false);
+  const [health, setHealth] = useState<{ model: string; state: 'checking' | 'ok' | 'fail'; text: string } | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -560,6 +561,24 @@ export function AgentShell() {
   );
 
   const modelInfo = AGENT_MODELS.find((m) => m.id === model) ?? AGENT_MODELS[0];
+
+  const checkProvider = useCallback(async (m: AgentModel) => {
+    if (!native) { setHealth(null); return; }
+    setHealth({ model: m.id, state: 'checking', text: 'проверка соединения…' });
+    try {
+      const t = (window as any).__TAURI__;
+      const res = await t?.core?.invoke?.('check_agent_provider', { model: m.id });
+      if (!res) { setHealth({ model: m.id, state: 'fail', text: 'нет ответа проверки' }); return; }
+      if (res.ok) {
+        const tail = typeof res.models === 'number' && res.models > 0 ? ` · ${res.models} моделей` : '';
+        setHealth({ model: m.id, state: 'ok', text: `${res.route || res.engine || 'доступно'}${tail}` });
+      } else {
+        setHealth({ model: m.id, state: 'fail', text: String(res.error || 'недоступно') });
+      }
+    } catch {
+      setHealth({ model: m.id, state: 'fail', text: 'ошибка проверки' });
+    }
+  }, [native]);
 
   const appendMessage = useCallback((sid: string, msg: ChatMessage) => {
     setHistory((prev) => ({ ...prev, [sid]: [...(prev[sid] ?? []), msg] }));
@@ -1107,7 +1126,7 @@ export function AgentShell() {
                     title={native ? modelInfo.hint : 'В браузере отвечает встроенный агент. Для внешних моделей запустите Tauri.'}
                     aria-haspopup="listbox"
                     aria-expanded={modelOpen}
-                    onClick={() => setModelOpen((v) => !v)}
+                    onClick={() => setModelOpen((v) => { const next = !v; if (next) void checkProvider(modelInfo); return next; })}
                   >
                     <AudioLines size={16}/>
                     {modelInfo.label}
@@ -1125,6 +1144,7 @@ export function AgentShell() {
                           onClick={() => {
                             setModel(m.id);
                             setModelOpen(false);
+                            void checkProvider(m);
                             setStatus(native ? `Модель: ${m.label}` : 'Локальный режим');
                             if (!native && m.id !== 'builtin') setToast({id: Date.now(), text: 'Внешние модели доступны в Tauri. В браузере отвечает встроенный агент.'});
                           }}
@@ -1133,6 +1153,12 @@ export function AgentShell() {
                           <small>{m.hint}</small>
                         </button>
                       ))}
+                      {health?.model === model && (
+                        <div className={`agent-model-health is-${health.state}`} role="status" aria-live="polite">
+                          <span className="agent-model-health-dot" />
+                          {health.text}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

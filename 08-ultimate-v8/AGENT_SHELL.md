@@ -58,3 +58,8 @@ cargo run --locked --manifest-path agent-shell/src-tauri/Cargo.toml
 ## Аудит инструментов и прогресс
 - Каждый вызов `execute_tool_value` пишет строку JSONL в `workspace/.uncanny-audit.jsonl`: время, имя инструмента, аргументы (до 400 символов), ok/error.
 - `run` эмитит `agent-progress` («Принял запрос…», раунды, шаги инструментов, «Готово.»/«Остановлено…»), UI показывает последние шаги.
+
+## P1: health-check провайдеров
+
+В меню модели кнопка проверки (Tauri-команда check_agent_provider, GET /models) показывает доступность выбранного маршрута: OmniRoute (uto/best-fast/uto/best-free), Qwen4/PolyStrata (127.0.0.1:8000, env UNCANNY_POLYSTRATA_URL), Ollama (/api/tags), а также наличие ключей Gemini/OpenAI. Ключи и тела ошибок провайдера не возвращаются в UI.
+

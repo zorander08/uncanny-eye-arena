@@ -1841,6 +1841,67 @@ fn localrouter_settings(model_id: Option<&str>) -> Result<(String, String, Strin
     Ok((base, key, preferred))
 }
 
+/// Lightweight provider health-check used by the model menu: GET `/models`
+/// for OpenAI-compatible routes and report whether the preferred route is
+/// listed. Never returns API keys or raw error bodies (only short codes).
+pub fn check_provider(model: Option<&str>) -> Value {
+    let id = model.unwrap_or("builtin").trim().to_lowercase();
+    match provider_of(model) {
+        "builtin" => json!({"ok": true, "engine": "uncanny-builtin", "model": id, "detail": "встроенный агент"}),
+        "localrouter" => match localrouter_settings(model) {
+            Ok((base, key, preferred)) => localrouter_health(&base, &key, &preferred, &id),
+            Err(err) => json!({"ok": false, "engine": "localrouter", "model": id, "error": err}),
+        },
+        "gemini" => {
+            let ok = env_first(&["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_AI_STUDIO_API_KEY"]).is_some();
+            let mut out = json!({"ok": ok, "engine": "gemini", "model": id});
+            if !ok { out["error"] = json!("не задан ключ Gemini"); }
+            out
+        }
+        "openai" => {
+            let ok = env_first(&["OPENAI_API_KEY"]).is_some();
+            let mut out = json!({"ok": ok, "engine": "openai", "model": id});
+            if !ok { out["error"] = json!("не задан OPENAI_API_KEY"); }
+            out
+        }
+        "ollama" => {
+            let base = env_first(&["UNCANNY_OLLAMA_URL"]).unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+            let base = base.trim_end_matches('/');
+            let url = if base.ends_with("/api/chat") {
+                format!("{}/api/tags", base.trim_end_matches("/api/chat"))
+            } else if base.ends_with("/api") {
+                format!("{base}/tags")
+            } else {
+                format!("{base}/api/tags")
+            };
+            match get_json(&url, &[]) {
+                Ok(resp) => {
+                    let count = resp["models"].as_array().map(|a| a.len()).unwrap_or(0);
+                    json!({"ok": true, "engine": "ollama", "model": id, "models": count})
+                }
+                Err(err) => json!({"ok": false, "engine": "ollama", "model": id, "error": err}),
+            }
+        }
+        _ => json!({"ok": false, "engine": "unknown", "model": id, "error": "провайдер не поддерживается"}),
+    }
+}
+
+fn localrouter_health(base: &str, key: &str, preferred: &str, id: &str) -> Value {
+    let base = base.trim_end_matches('/').to_owned();
+    let url = format!("{}/models", base);
+    match get_json(&url, &[("Authorization", &format!("Bearer {}", key))]) {
+        Ok(resp) => {
+            let data = resp["data"].as_array();
+            let count = data.map(|a| a.len()).unwrap_or(0);
+            let has_model = data
+                .map(|a| a.iter().any(|m| m["id"].as_str() == Some(preferred)))
+                .unwrap_or(false);
+            json!({"ok": true, "engine": "localrouter", "model": id, "route": preferred, "models": count, "has_model": has_model})
+        }
+        Err(err) => json!({"ok": false, "engine": "localrouter", "model": id, "route": preferred, "error": err}),
+    }
+}
+
 /// POST chat completions with optional native `tools`, returning the assistant
 /// message object (`content`, `tool_calls`, ...). One 429 fallback to the free
 /// route keeps OmniRoute free models usable under rate limits.
@@ -2257,6 +2318,48 @@ fn call_ollama(prompt: &str) -> Result<String, String> {
         .as_str()
         .ok_or_else(|| "Ollama вернула ответ без текста".to_string())?;
     Ok(text.to_string())
+}
+
+fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<Value, String> {
+    let mut input = String::new();
+    for (name, value) in headers {
+        if value.chars().any(char::is_control) {
+            return Err("Недопустимый заголовок".into());
+        }
+        input.push_str(&format!("header = {}\n", json!(format!("{name}: {value}"))));
+    }
+    let mut cmd = Command::new("curl");
+    cmd.args(["-q", "--silent", "--globoff", "--proto", "=http,https",
+        "--noproxy", "localhost,127.0.0.1,::1", "--connect-timeout", "2",
+        "--max-time", "5", "--max-filesize", "1048576",
+        "--write-out", "\n%{http_code}", "--config", "-", "--url", url]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить curl: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("Нет stdin curl")?;
+    let written = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    let out = child.wait_with_output().map_err(|_| "Сбой curl")?;
+    if !out.status.success() {
+        return Err(match out.status.code() {
+            Some(28) => "Истекло время ожидания ответа",
+            Some(7) => "Нет соединения с провайдером",
+            _ => "Ошибка транспорта curl",
+        }.into());
+    }
+    written.map_err(|_| "Не удалось передать запрос")?;
+    let raw = std::str::from_utf8(&out.stdout).map_err(|_| "Ожидался UTF-8")?;
+    let (data, code) = raw.rsplit_once('\n').ok_or("Нет HTTP-статуса")?;
+    let status: u16 = code.parse().map_err(|_| "Некорректный HTTP-статус")?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}"));
+    }
+    serde_json::from_str(data).map_err(|_| "Ответ не JSON".into())
 }
 
 fn post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Value, String> {
@@ -2790,5 +2893,44 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         assert_eq!(tool_msg["tool_call_id"], "call_1");
         assert!(tool_msg["content"].as_str().unwrap().contains("Файл сохранён"));
         let _ = fs::remove_dir_all(workspace_dir().unwrap().join("qwen_native_test"));
+    }
+
+    #[test]
+    fn provider_health_checks_models_list_and_reports_offline() {
+        use std::io::{BufRead, BufReader, Read};
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1/", socket.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request_line = String::new();
+            let mut authorized = false;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap();
+                if request_line.is_empty() { request_line = line.to_lowercase(); }
+                let lower = line.to_lowercase();
+                if lower.starts_with("authorization: bearer test-key") { authorized = true; }
+                if lower.is_empty() { break; }
+            }
+            let _ = authenticated(&request_line, authorized);
+            let data = r#"{"data":[{"id":"qwen4"},{"id":"auto/best-free"}]}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}", data.len());
+        });
+        let health = localrouter_health(&base, "test-key", "qwen4", "qwen4-local");
+        assert_eq!(health["ok"], true);
+        assert_eq!(health["models"], 2);
+        assert_eq!(health["has_model"], true);
+        assert_eq!(health["route"], "qwen4");
+        worker.join().unwrap();
+
+        let offline = localrouter_health("http://127.0.0.1:1/v1", "test-key", "qwen4", "qwen4-local");
+        assert_eq!(offline["ok"], false);
+        assert!(offline["error"].as_str().unwrap_or("").contains("соединения"));
+    }
+
+    fn authenticated(request_line: &str, authorized: bool) -> bool {
+        assert!(request_line.starts_with("get /v1/models "), "request: {request_line}");
+        assert!(authorized, "health check must send Authorization");
+        true
     }
 }

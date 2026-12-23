@@ -275,6 +275,13 @@ fn cancel_agent_prompt() {
 }
 
 #[tauri::command]
+async fn check_agent_provider(model: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || agent_backend::check_provider(model.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_shell_state(state: State<ShellState>) -> Value {
     json!({
         "click_through": state.click_through.load(Ordering::SeqCst),
@@ -397,7 +404,8 @@ fn main() {
             toggle_overlay_cmd,
             quit_shell,
             run_agent_prompt,
-            cancel_agent_prompt
+            cancel_agent_prompt,
+            check_agent_provider
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uncanny Eye shell");
