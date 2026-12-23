@@ -10,7 +10,7 @@
 - **Workspace-инструменты** (`65403d3`): корень `%USERPROFILE%\uncanny-eye-workspace` (или `UNCANNY_WORKSPACE`), `safe_workspace_path` (без `..`/абсолютных путей), `fs_list/fs_read/fs_write/fs_append/fs_delete/grep`, `todo_write` (`.uncanny-todo.json`), `shell_run` (cwd = workspace, таймаут 20 с, deny-list, отключается `UNCANNY_ALLOW_SHELL=0`).
 - **Нативный OpenAI tools-цикл** (`4f6a703`): `router_chat_message` с `tools`/`tool_choice:"auto"`, до 12 раундов, loop-guard (одинаковый вызов >2 раз), таймаут 180 с; XML `<tool>` fallback, если сервер не принял tools (400/422). Tool-output >4000 символов сохраняется в `workspace/.uncanny-artifacts/` и в контекст идёт превью 1500 символов.
 - **ContextManager** (`4f6a703`, `1de05d7`): история ≤22 000 символов, каждый ход ≤2600, последние 24 хода; выброшенное сжимается в system-сводку; prompt ≤24 000 + пометка обрезки; в tools-цикле `trim_loop_messages` режет сообщения до 26 000 символов, сохраняя system и последние 4 сообщения без orphan tool (`1ebafd2`).
-- **Профиль Qwen4 / PolyStrata** (`6c8b4e8`): модель `qwen4-local` → base `UNCANNY_POLYSTRATA_URL` (default `http://127.0.0.1:8000/v1`), ключ `UNCANNY_POLYSTRATA_API_KEY`/`UNCANNY_LOCAL_API_KEY` (default `local`), модель `UNCANNY_POLYSTRATA_MODEL` (default `qwen4`); `reasoning_effort` (env `UNCANNY_QWEN_REASONING`, default `low`) и `chat_template_kwargs: {preserve_thinking: false}` (`cc18136`).
+- **Профиль Qwen4 / PolyStrata** (`6c8b4e8`): модель `qwen4-local` → base `UNCANNY_POLYSTRATA_URL` (default `http://127.0.0.1:8080/v1`), ключ `UNCANNY_POLYSTRATA_API_KEY`/`UNCANNY_LOCAL_API_KEY` (default `local`), модель `UNCANNY_POLYSTRATA_MODEL` (default `qwen4-35b-a3b-ud-iq3_xxs`); `reasoning_effort` (env `UNCANNY_QWEN_REASONING`, default `low`) и `chat_template_kwargs: {preserve_thinking: false}` (`cc18136`).
 - **Повтор при временных сбоях** (`70e2f68`): 5xx/обрыв соединения → пауза 450 мс и один повтор; 429 → fallback на `auto/best-free`.
 
 ### P1 — инструменты и безопасность
@@ -42,8 +42,21 @@
 - Release exe: `uncanny-eye-shell.exe` собран, скопирован в `agent-shell\bin\` и `C:\Users\zorander\Downloads\uncanny-eye\artifacts\agent-shell\`.
 - Секреты (ключ OmniRoute) в репозиторий не попали; ключ в User env `UNCANNY_LOCAL_API_KEY`.
 
+## Живые тесты PolyStrata (2026-12-23, после запуска сервера)
+
+- Сервер: `http://127.0.0.1:8080/v1`, модель `qwen4-35b-a3b-ud-iq3_xxs`, `/health`: `loaded: true`, `max_context: 131072`.
+- Smoke-тесты (субагент, песочница `C:\Users\zorander\Downloads\uncanny-eye\sandbox\qwen4-api-2026-12-23`): `/health`, `/v1/models`, `/props`, короткий русский чат (3.9 с, usage 45/37/82), `reasoning_effort` none/low/medium/high, `preserve_thinking=false` (prompt 396→146 токенов в multi-turn), нативный tool calling + follow-up `role=tool`, SSE-стриминг (TTFT ~0.53 с, 34 события), ошибки 400/404. Нюанс: сервер не валидирует схему tool (принял `name: "bad name!"`).
+- Глубокие тесты (субагент, песочница `C:\Users\zorander\Downloads\uncanny-eye\sandbox\qwen4-deep-2026-12-23`):
+  - параллельные 3 `tool_calls` — 3885 мс, JSON аргументов валиден; цепочка из 3 раундов инструментов + финальный ответ — 10767 мс, все `tool_call_id` приняты;
+  - длинный контекст без обрезки: 8192 токенов — TTFT 5.06 с, 32768 — 16.10 с, 65536 — 30.70 с (prefill ≈1.6–2.1K tok/s); маркеры во всех запросах найдены;
+  - `reasoning_effort`: high ≈432 симв. reasoning / 260 токенов / 3.49 с, low ≈210 / 143 / 1.73 с, off — reasoning скрыт, но ответ длиннее (411–586 токенов) и формат нарушается;
+  - устойчивость: 3 параллельных запроса — 200 и верные ответы; пустой/пробельный prompt — 200; `messages: []` и битый JSON — 400; сервер не падал.
+- Наш `scripts/bench-qwen4.mjs --runs 1` на живом сервере: short_ru 2453 мс (~26.1 tok/s), tool_call 3480 мс (~33.9 tok/s, 1 tool_call), code_reasoning 6075 мс (~52.7 tok/s).
+- End-to-end в AgentShell (qwen4-local): «Покажи восторг» → ответ «Показываю благоговение…», эмоция `Восторг`; «Запиши в workspace файл qwen-e2e-test.txt…» → нативный tool-loop создал и прочитал `C:\Users\zorander\uncanny-eye-workspace\qwen-e2e-test.txt` («привет»), ошибка первого `fs_read` до записи обработана и цикл продолжился. Индикатор контекста в UI показывает 128K.
+- Исправлено по итогам: дефолт PolyStrata URL `8000` → `8080`, модель по умолчанию `qwen4-35b-a3b-ud-iq3_xxs`, бюджет Qwen4 в индикаторе контекста `32768` → `131072`, обновлены `bench-qwen4.mjs`, подсказка модели и документация.
+
 ## Что не сделано / ограничения
-- **Живой бенчмарк Qwen4-35B-A3B/PolyStrata не проводился**: локальные серверы `127.0.0.1:8000` (PolyStrata) и `127.0.0.1:20128` (OmniRoute) во время сессии были офлайн (`connection refused`). Health-check в UI покажет `offline`.
+- Локальный OmniRoute (`127.0.0.1:20128`) во время сессии был офлайн; PolyStrata-тесты проведены на живом сервере `:8080` (см. выше).
 - Browser/computer-use MCP-серверы не встроены (пункт плана открыт); `fetch_url`/`web_search` работают.
 - Визуальная проверка выполнена через PrintWindow (GDI) в 05:51: тёмный split-UI, крупный женский ASCII-глаз, индикатор «контекст ~1%» в топбаре, сессии и OmniRoute-ответы отображаются корректно. CUA screenshot API в окружении недоступен (окно снимается с DPI-виртуализацией, правый край обрезается артефактом захвата, не вёрсткой).
 - Streaming-ответов нет (ответ приходит целиком, прогресс — по шагам tool-loop).

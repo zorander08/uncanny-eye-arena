@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Benchmark harness for the local Qwen4-35B-A3B / PolyStrata server.
-// Usage: node scripts/bench-qwen4.mjs [--url http://127.0.0.1:8000/v1] [--model qwen4] [--runs 2]
+// Usage: node scripts/bench-qwen4.mjs [--url http://127.0.0.1:8080/v1] [--model qwen4-35b-a3b-ud-iq3_xxs] [--runs 2]
 // Env: UNCANNY_POLYSTRATA_URL, UNCANNY_POLYSTRATA_API_KEY, UNCANNY_POLYSTRATA_MODEL
 
 const args = process.argv.slice(2);
@@ -8,8 +8,8 @@ function arg(name, fallback) {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 }
-const base = (arg('--url', process.env.UNCANNY_POLYSTRATA_URL || 'http://127.0.0.1:8000/v1')).replace(/\/+$/, '');
-const model = arg('--model', process.env.UNCANNY_POLYSTRATA_MODEL || 'qwen4');
+const base = (arg('--url', process.env.UNCANNY_POLYSTRATA_URL || 'http://127.0.0.1:8080/v1')).replace(/\/+$/, '');
+const model = arg('--model', process.env.UNCANNY_POLYSTRATA_MODEL || 'qwen4-35b-a3b-ud-iq3_xxs');
 const key = process.env.UNCANNY_POLYSTRATA_API_KEY || process.env.UNCANNY_LOCAL_API_KEY || 'local';
 const runs = Math.max(1, Number(arg('--runs', '2')));
 

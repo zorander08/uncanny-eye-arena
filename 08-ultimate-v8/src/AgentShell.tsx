@@ -62,7 +62,7 @@ const AGENT_MODELS: AgentModel[] = [
   { id: 'local-router', label: 'OmniRoute', hint: 'localhost:20128 · auto/best-fast' },
   { id: 'local-free', label: 'OmniRoute Free', hint: 'auto/best-free · бесплатные модели' },
   { id: 'local-coding-free', label: 'OmniRoute Coding Free', hint: 'auto/coding:free · код' },
-  { id: 'qwen4-local', label: 'Qwen4 · PolyStrata', hint: 'локальный 127.0.0.1:8000 · 32K' },
+  { id: 'qwen4-local', label: 'Qwen4 · PolyStrata', hint: 'локальный 127.0.0.1:8080 · 128K' },
 ];
 
 type AgentWorkspace = {
@@ -628,7 +628,7 @@ export function AgentShell() {
     const chars = messages.reduce((n, m) => n + m.text.length, 0);
     // Conservative estimate for Russian text in the Qwen tokenizer (~3 chars/token).
     const tokens = Math.round(chars / 3);
-    const budget = model.startsWith('qwen4') ? 32768 : 64000;
+    const budget = model.startsWith('qwen4') ? 131072 : 64000;
     const pct = Math.min(100, Math.round((tokens / budget) * 100));
     return { tokens, budget, pct };
   }, [messages, model]);

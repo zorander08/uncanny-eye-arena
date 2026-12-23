@@ -334,7 +334,7 @@ P2:
 ### 3.8 Интеграция с PolyStrata/Qwen4
 
 - В меню моделей добавить `Qwen4 local` (`local-qwen4`), URL по умолчанию
-  `http://127.0.0.1:8000/v1` (уточнить порт у PolyStrata; настраивается
+  `http://127.0.0.1:8080/v1` (уточнить порт у PolyStrata; настраивается
   `UNCANNY_QWEN4_URL`), model из env `UNCANNY_QWEN4_MODEL` (например
   `qwen4-35b-a3b`).
 - Отправлять `tools` в OpenAI-формате; если сервер вернёт `tool_calls` —
@@ -396,7 +396,7 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 - [x] `todo_write` + кнопка Stop реально прерывает цикл в Rust (атомарный cancel-флаг между шагами, команда `cancel_agent_prompt`); 24 теста. Отображение шагов в UI — P2.
 - [x] Memory: JSONL-журнал сессий (`workspace/.uncanny-sessions/<id>.jsonl`), команда `load_agent_session` восстанавливает историю в UI после рестарта/потери localStorage; ContextManager режет историю и tools-цикл до 26K символов. (SQLite/экспорт — не делались, JSONL достаточно для локальной Qwen4.)
 - [x] Permissions UI: подтверждение `fs_delete`/`shell_run`/`git_action (add/commit/init)` диалогом AgentShell, permission gate в Rust (таймаут 90 с, `UNCANNY_AUTO_APPROVE=1`), аудит в `workspace/.uncanny-audit.jsonl`.
-- [x] Qwen4/PolyStrata профиль модели (`qwen4-local`, `UNCANNY_POLYSTRATA_URL` по умолчанию `http://127.0.0.1:8000/v1`, `UNCANNY_POLYSTRATA_MODEL` по умолчанию `qwen4`, ключ опционален) + выбор в UI; health-check через `check_agent_provider` в меню модели (`GET /models`).
+- [x] Qwen4/PolyStrata профиль модели (`qwen4-local`, `UNCANNY_POLYSTRATA_URL` по умолчанию `http://127.0.0.1:8080/v1`, `UNCANNY_POLYSTRATA_MODEL` по умолчанию `qwen4`, ключ опционален) + выбор в UI; health-check через `check_agent_provider` в меню модели (`GET /models`).
 
 ### P2 — «суперспособности»
 
@@ -405,8 +405,7 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 - [x] `schedule_task` / `list_scheduled` / `cancel_scheduled`: отложенные задачи в `workspace/.uncanny-schedules.json`, фоновый таймер в shell (каждые 10 с) шлёт `agent-reminder`, AgentShell автоматически запускает prompt (очередь, если агент занят).
 - [x] Субагент `spawn_task {prompt, model?}`: чистый контекст без инструментов, модели `local-free` (по умолчанию), `local-coding-free`, `local-router`, `qwen4-local`, `builtin`; ответ до 6000 символов возвращается в основной диалог.
 - [x] Прогресс шагов и результаты инструментов в UI (панель `.agent-progress`), live-события `agent-progress`; стриминг токенов не делался.
-- [ ] Бенчмарки на реальной Qwen4-35B-A3B/PolyStrata, сравнение качества и
-  скорости; тюнинг reasoning_effort/контекста.
+- [x] Бенчмарки на реальной Qwen4-35B-A3B/PolyStrata (`:8080`, модель `qwen4-35b-a3b-ud-iq3_xxs`, 131072 контекст): smoke/deep-тесты в песочницах `uncanny-eye/sandbox/qwen4-*`, `bench:qwen4` (short 2453 мс, tool_call 3480 мс, code 6075 мс), end-to-end в AgentShell; тюнинг reasoning_effort/контекста.
 
 ---
 

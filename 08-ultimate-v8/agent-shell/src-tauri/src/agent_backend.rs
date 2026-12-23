@@ -2126,10 +2126,11 @@ fn localrouter_settings(model_id: Option<&str>) -> Result<(String, String, Strin
         // Local Qwen4-35B-A3B served by PolyStrata (`strata-poly`): OpenAI
         // compatible API on localhost, API key usually not required.
         let base = env_first(&["UNCANNY_POLYSTRATA_URL"])
-            .unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
+            .unwrap_or_else(|| "http://127.0.0.1:8080/v1".to_string());
         let key = env_first(&["UNCANNY_POLYSTRATA_API_KEY", "UNCANNY_LOCAL_API_KEY"])
             .unwrap_or_else(|| "local".to_string());
-        let model = env_first(&["UNCANNY_POLYSTRATA_MODEL"]).unwrap_or_else(|| "qwen4".to_string());
+        let model = env_first(&["UNCANNY_POLYSTRATA_MODEL"])
+            .unwrap_or_else(|| "qwen4-35b-a3b-ud-iq3_xxs".to_string());
         return Ok((base, key, model));
     }
     let base = env_first(&["UNCANNY_LOCAL_URL"])
