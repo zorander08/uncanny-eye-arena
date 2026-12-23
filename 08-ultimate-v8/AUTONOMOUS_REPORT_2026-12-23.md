@@ -4,7 +4,7 @@
 Репозиторий: `zorander08/uncanny-eye-arena`, папка `08-ultimate-v8`.
 Стартовый чекпоинт: тег `checkpoint-pre-autonomous-2026-12-23` на `ac5a423`.
 
-## Что сделано (20 коммитов, все с checkpoint-тегами)
+## Что сделано (25 коммитов, все с checkpoint-тегами)
 
 ### P0 — ядро агента
 - **Workspace-инструменты** (`65403d3`): корень `%USERPROFILE%\uncanny-eye-workspace` (или `UNCANNY_WORKSPACE`), `safe_workspace_path` (без `..`/абсолютных путей), `fs_list/fs_read/fs_write/fs_append/fs_delete/grep`, `todo_write` (`.uncanny-todo.json`), `shell_run` (cwd = workspace, таймаут 20 с, deny-list, отключается `UNCANNY_ALLOW_SHELL=0`).
@@ -25,7 +25,9 @@
 - **Восстановление сессий** (`1a49d4c`): `load_agent_session(session_id)` читает `workspace/.uncanny-sessions/<id>.jsonl`; UI при пустой истории подтягивает сообщения и заголовок.
 - **Отложенные задачи** (`37105d1`): `schedule_task` (prompt, in_minutes 0..10080), `list_scheduled`, `cancel_scheduled`; фоновый таймер (10 с) эмитит `agent-reminder`, AgentShell запускает напоминание (или ставит в очередь, если агент занят).
 - **Субагент** (`c022e84`): `spawn_task` (prompt, model? из `local-free|local-coding-free|local-router|qwen4-local|builtin`) — один вызов в чистом контексте без рекурсии.
-- **MCP-клиент** (`9f14002`): `mcp_list`/`mcp_call` через stdio JSON-RPC; конфиг `workspace/.uncanny-mcp.json` (servers: name/command/args/env/enabled/allow_tools; allow_tools обязателен, `"*"` разрешает все).
+- **MCP-клиент** (`9f14002`): `mcp_list`/`mcp_call` через stdio JSON-RPC; конфиг `workspace/.uncanny-mcp.json` (servers: name/command/args/env/enabled/allow_tools; allow_tools обязателен, `"*"` разрешает все). `mcp.example.json` (`5d0733a`) — выключенный шаблон для playwright/chrome-devtools/cua с узкими allow_tools и инструкцией подключения.
+- **Бенчмарк Qwen4** (`82e15da`): `scripts/bench-qwen4.mjs` (`npm run bench:qwen4`) — health-check `/models`, 3 сценария (короткий ответ, нативный tool_call fs_write, код), avg/p50/min/max, tok/s, tool_calls; офлайн печатает `Qwen4/PolyStrata offline ... ECONNREFUSED` и выходит с кодом 2.
+- **Тест компактности промпта** (`b585c8f`): `SYSTEM_PROMPT` 5599 символов (~1.8K токенов) ≤6500 и содержит `fs_read`/`load_skill`; навыки 414–1921 символ.
 - **Qwen4/PolyStrata:** `qwen4-local` в меню модели, health-check, история сессии.
 
 ### Промпт и навыки
