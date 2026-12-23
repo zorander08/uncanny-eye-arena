@@ -38,6 +38,20 @@ fn emit_progress(message: &str) {
     }
 }
 
+fn emit_tool_result(name: &str, raw: &str) {
+    let preview: String = raw
+        .replace(['\r', '\n', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(140)
+        .collect();
+    let label = if raw.starts_with("Ошибка") { "Ошибка" } else { "Готово" };
+    let tool = if name.is_empty() { "результат" } else { name };
+    emit_progress(&format!("{}: {} — {}", label, tool, preview));
+}
+
 // --- Confirmation gate for destructive tools -------------------------------
 // Read-only tools run immediately. Before `fs_delete`, `shell_run` or mutating
 // `git_action`, when the UI has installed a permission sink, the backend emits
@@ -1873,8 +1887,15 @@ fn run_prompt_tool_loop(
         let mut round_facts = Vec::new();
         for result in results {
             match result {
-                Ok(msg) => round_facts.push(msg),
-                Err(err) => round_facts.push(format!("Ошибка инструмента: {}", err)),
+                Ok(msg) => {
+                    emit_tool_result("", &msg);
+                    round_facts.push(msg);
+                }
+                Err(err) => {
+                    let msg = format!("Ошибка инструмента: {}", err);
+                    emit_tool_result("", &msg);
+                    round_facts.push(msg);
+                }
             }
         }
         let signature = format!("{:?}", round_facts);
@@ -2132,8 +2153,15 @@ fn run_localrouter_tool_loop_with(
             let mut round_facts = Vec::new();
             for result in results {
                 match result {
-                    Ok(m) => round_facts.push(m),
-                    Err(e) => round_facts.push(format!("Ошибка инструмента: {}", e)),
+                    Ok(m) => {
+                        emit_tool_result("", &m);
+                        round_facts.push(m);
+                    }
+                    Err(e) => {
+                        let msg = format!("Ошибка инструмента: {}", e);
+                        emit_tool_result("", &msg);
+                        round_facts.push(msg);
+                    }
                 }
             }
             let signature = format!("xml-{:?}", round_facts);
@@ -2190,6 +2218,7 @@ fn run_localrouter_tool_loop_with(
                 Ok(m) => m,
                 Err(e) => format!("Ошибка инструмента: {}", e),
             };
+            emit_tool_result(&name, &raw);
             // ContextManager: large tool output goes to a workspace artifact;
             // the model and chat receive a bounded preview instead.
             let total_chars = raw.chars().count();
