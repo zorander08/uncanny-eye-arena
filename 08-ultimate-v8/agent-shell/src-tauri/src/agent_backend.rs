@@ -1610,9 +1610,20 @@ fn router_chat_with_fallback(
     messages: &[Value],
     tools: Option<&Value>,
 ) -> Result<Value, String> {
-    match router_chat_message(base, key, preferred, messages, tools) {
+    let attempt = match router_chat_message(base, key, preferred, messages, tools) {
         Err(err) if err.contains("429") && preferred != "auto/best-free" => {
-            router_chat_message(base, key, "auto/best-free", messages, tools).map_err(|e| if e.is_empty() { err } else { e })
+            router_chat_message(base, key, "auto/best-free", messages, tools)
+        }
+        other => other,
+    };
+    // Some routers/models reject the `tools` field (HTTP 400/422). Retry once
+    // without native tools so the XML <tool> fallback still works.
+    match attempt {
+        Err(err) if tools.is_some() && (err.contains("400") || err.contains("422") || err.to_lowercase().contains("tool")) => {
+            match router_chat_message(base, key, preferred, messages, None) {
+                Err(e2) if e2.contains("429") && preferred != "auto/best-free" => router_chat_message(base, key, "auto/best-free", messages, None),
+                other => other,
+            }
         }
         other => other,
     }
