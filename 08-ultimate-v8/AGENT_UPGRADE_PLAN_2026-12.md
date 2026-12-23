@@ -392,7 +392,7 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 
 ### P1 — «мозг и память»
 
-- [x] Skills lazy-loading (`load_skill` tool с allowlist, 8 навыков embedded); `apply_patch`, `git_action` (init/status/diff/log/add/commit), `web_search`; 24 теста.
+- [x] Skills lazy-loading (`load_skill` tool с allowlist, 8 навыков embedded); `apply_patch`, `git_action` (init/status/diff/log/add/commit), `web_search`; 25 тестов.
 - [x] `todo_write` + кнопка Stop реально прерывает цикл в Rust (атомарный cancel-флаг между шагами, команда `cancel_agent_prompt`); 24 теста. Отображение шагов в UI — P2.
 - [ ] Memory: sessions JSON/SQLite, экспорт, восстановление после рестарта.
 - [ ] Permissions UI: подтверждение опасных shell/удаления/записи; аудит лог.
@@ -400,7 +400,7 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 
 ### P2 — «суперспособности»
 
-- [ ] MCP client (stdio) с allowlist.
+- [x] MCP client (stdio JSON-RPC: initialize, tools/list, tools/call; конфиг `workspace/.uncanny-mcp.json`, обязательный `allow_tools`, таймаут 10 с, тест с mock Node-сервером).
 - [ ] Browser/computer-use через MCP (по разрешению).
 - [ ] Субагенты (free/OmniRoute) + `schedule_task`.
 - [ ] Стриминг ответов, таймлайн шагов, визуализация инструментов в UI.

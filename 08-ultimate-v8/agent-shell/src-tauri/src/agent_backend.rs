@@ -9,9 +9,10 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static ARTIFACT_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1010,6 +1011,38 @@ fn execute_tool_value(value: &Value) -> Result<String, String> {
             let command = value["command"].as_str().unwrap_or("");
             run_shell_limited(command)
         }
+        "mcp_list" => {
+            let servers = load_mcp_config()?;
+            if servers.is_empty() {
+                return Ok("MCP-серверы не настроены: создайте workspace/.uncanny-mcp.json со списком серверов (name, command, args, env, allow_tools).".to_string());
+            }
+            let mut lines = Vec::new();
+            for spec in &servers {
+                let name = spec["name"].as_str().unwrap_or("?");
+                match McpSession::start(spec).and_then(|mut s| { s.initialize()?; s.list_tools() }) {
+                    Ok(tools) => {
+                        let names: Vec<String> = tools.iter().filter_map(|t| t["name"].as_str().map(|n| n.to_string())).collect();
+                        let allowed: Vec<String> = spec["allow_tools"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+                        lines.push(format!("- {}: {} (разрешено: {})", name, names.join(", "), if allowed.is_empty() { "ничего — задайте allow_tools".to_string() } else { allowed.join(", ") }));
+                    }
+                    Err(e) => lines.push(format!("- {}: ошибка — {}", name, e)),
+                }
+            }
+            Ok(format!("MCP-серверы:\n{}", lines.join("\n")))
+        }
+        "mcp_call" => {
+            let server = value["server"].as_str().unwrap_or("").trim();
+            let tool = value["tool"].as_str().unwrap_or("").trim();
+            if server.is_empty() || tool.is_empty() {
+                return Err("mcp_call требует server и tool".to_string());
+            }
+            if !tool.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')) || tool.chars().count() > 120 {
+                return Err("mcp_call: недопустимое имя инструмента".to_string());
+            }
+            let args = value.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let text = mcp_call_tool(server, tool, args)?;
+            Ok(format!("MCP {}/{}:\n{}", server, tool, text.chars().take(8000).collect::<String>()))
+        }
         "apply_patch" => {
             let rel = value["path"].as_str().unwrap_or("");
             let old = value["old"].as_str().unwrap_or("");
@@ -1076,6 +1109,189 @@ fn execute_tool_value(value: &Value) -> Result<String, String> {
         }
         _ => Err(format!("неизвестное действие: {}", name)),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal stdio MCP client (JSON-RPC). Servers are opt-in via the local
+// workspace config `.uncanny-mcp.json`; every call is guarded by allow_tools.
+// ---------------------------------------------------------------------------
+
+fn load_mcp_config() -> Result<Vec<Value>, String> {
+    let path = workspace_dir()?.join(".uncanny-mcp.json");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("не удалось прочитать .uncanny-mcp.json: {}", e))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("некорректный .uncanny-mcp.json: {}", e))?;
+    let raw = if let Some(arr) = value.as_array() {
+        arr.clone()
+    } else if let Some(arr) = value["servers"].as_array() {
+        arr.clone()
+    } else {
+        return Err(".uncanny-mcp.json должен содержать массив серверов или объект servers".to_string());
+    };
+    let mut out = Vec::new();
+    for item in raw {
+        if item["enabled"].as_bool() == Some(false) {
+            continue;
+        }
+        let name = item["name"].as_str().unwrap_or("").trim();
+        let command = item["command"].as_str().unwrap_or("").trim();
+        if name.is_empty() || command.is_empty() {
+            continue;
+        }
+        out.push(item);
+    }
+    Ok(out)
+}
+
+struct McpSession {
+    child: Child,
+    stdin: ChildStdin,
+    rx: mpsc::Receiver<String>,
+}
+
+impl McpSession {
+    fn start(spec: &Value) -> Result<Self, String> {
+        let command = spec["command"].as_str().unwrap_or("").trim();
+        if command.is_empty() {
+            return Err("MCP: пустая команда сервера".to_string());
+        }
+        let mut cmd = Command::new(command);
+        if let Some(args) = spec["args"].as_array() {
+            for a in args {
+                if let Some(s) = a.as_str() { cmd.arg(s); }
+            }
+        }
+        if let Some(env) = spec["env"].as_object() {
+            for (k, v) in env {
+                if let Some(s) = v.as_str() { cmd.env(k, s); }
+            }
+        }
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("MCP: не удалось запустить {}: {}", command, e))?;
+        let stdin = child.stdin.take().ok_or_else(|| "MCP: нет stdin".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "MCP: нет stdout".to_string())?;
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() { break; }
+            }
+        });
+        Ok(Self { child, stdin, rx })
+    }
+
+    fn send(&mut self, message: &Value) -> Result<(), String> {
+        writeln!(self.stdin, "{}", message).map_err(|e| format!("MCP: ошибка записи: {}", e))?;
+        self.stdin.flush().map_err(|e| format!("MCP: ошибка flush: {}", e))
+    }
+
+    fn wait_id(&mut self, id: u64, timeout_secs: u64) -> Result<Value, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(format!("MCP: таймаут ответа на запрос id={}", id));
+            }
+            let line = self.rx.recv_timeout(left).map_err(|_| format!("MCP: таймаут ответа на запрос id={}", id))?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() { continue; }
+            let Ok(msg) = serde_json::from_str::<Value>(trimmed) else { continue; };
+            if msg["id"].as_u64() == Some(id) {
+                return Ok(msg);
+            }
+        }
+    }
+
+    fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value, String> {
+        self.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        self.wait_id(id, 10)
+    }
+
+    fn initialize(&mut self) -> Result<(), String> {
+        let resp = self.request(1, "initialize", json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "uncanny-eye", "version": "0.2.0"}
+        }))?;
+        if let Some(err) = resp.get("error") {
+            return Err(format!("MCP initialize: {}", err));
+        }
+        self.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        Ok(())
+    }
+
+    fn list_tools(&mut self) -> Result<Vec<Value>, String> {
+        let resp = self.request(2, "tools/list", json!({}))?;
+        if let Some(err) = resp.get("error") {
+            return Err(format!("MCP tools/list: {}", err));
+        }
+        Ok(resp["result"]["tools"].as_array().cloned().unwrap_or_default())
+    }
+
+    fn call_tool(&mut self, tool: &str, arguments: Value) -> Result<String, String> {
+        let resp = self.request(3, "tools/call", json!({"name": tool, "arguments": arguments}))?;
+        if let Some(err) = resp.get("error") {
+            return Err(format!("MCP tools/call: {}", err));
+        }
+        let result = &resp["result"];
+        let mut text = String::new();
+        if let Some(items) = result["content"].as_array() {
+            for item in items {
+                if let Some(t) = item["text"].as_str() {
+                    if !text.is_empty() { text.push('\n'); }
+                    text.push_str(t);
+                } else if item["type"].as_str() == Some("resource") {
+                    if let Some(t) = item["resource"]["text"].as_str() {
+                        if !text.is_empty() { text.push('\n'); }
+                        text.push_str(t);
+                    }
+                }
+            }
+        }
+        if text.is_empty() {
+            text = result.to_string();
+        }
+        if result["isError"].as_bool() == Some(true) {
+            return Err(text);
+        }
+        Ok(text)
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_call_tool(server_name: &str, tool: &str, arguments: Value) -> Result<String, String> {
+    let servers = load_mcp_config()?;
+    let spec = servers
+        .iter()
+        .find(|s| s["name"].as_str().map(|n| n.eq_ignore_ascii_case(server_name)).unwrap_or(false))
+        .ok_or_else(|| format!("MCP-сервер '{}' не найден в .uncanny-mcp.json", server_name))?;
+    let allowed: Vec<String> = spec["allow_tools"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    if allowed.is_empty() {
+        return Err("MCP: для сервера не задан allow_tools (список разрешённых инструментов)".to_string());
+    }
+    if !allowed.iter().any(|t| t == "*" || t == tool) {
+        return Err(format!("MCP: инструмент '{}' не разрешён для сервера '{}'", tool, server_name));
+    }
+    let mut session = McpSession::start(spec)?;
+    session.initialize()?;
+    let args = if arguments.is_object() { arguments } else { json!({}) };
+    session.call_tool(tool, args)
 }
 
 fn url_encode_component(input: &str) -> String {
@@ -1527,6 +1743,8 @@ fn ai_tool_schemas() -> Value {
         {"type":"function","function":{"name":"apply_patch","description":"Точечно заменить old на new в текстовом файле workspace.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old","new"]}}},
         {"type":"function","function":{"name":"git_action","description":"Локальные git-операции в workspace: status, diff, log, init, add, commit (message). Без push/reset.","parameters":{"type":"object","properties":{"action":{"type":"string"},"message":{"type":"string"}},"required":["action"]}}},
         {"type":"function","function":{"name":"load_skill","description":"Загрузить краткий навык по имени: eye-control, cursor-awareness, overlay-interaction, agent-communication, tool-safety, coding-workflow, debugging, context-management.","parameters":{"type":"object","properties":{"skill":{"type":"string"}},"required":["skill"]}}},
+        {"type":"function","function":{"name":"mcp_list","description":"Показать MCP-серверы из workspace/.uncanny-mcp.json и их инструменты.","parameters":{"type":"object","properties":{},"required":[]}}},
+        {"type":"function","function":{"name":"mcp_call","description":"Вызвать разрешённый (allow_tools) инструмент MCP-сервера.","parameters":{"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"]}}},
         {"type":"function","function":{"name":"todo_write","description":"Сохранить план задач (массив строк или объектов title/done).","parameters":{"type":"object","properties":{"items":{"type":"array","items":{}}},"required":["items"]}}},
         {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (только если разрешено политикой).","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
         {"type":"function","function":{"name":"fetch_url","description":"Загрузить http/https URL (текст до 12000 символов).","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
@@ -2270,9 +2488,44 @@ mod tests {
     fn tool_schemas_cover_workspace_desktop_and_shell() {
         let tools = ai_tool_schemas();
         let names: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
-        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","shell_run","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill"] {
+        for required in ["fs_list","fs_read","fs_write","fs_append","fs_delete","grep","todo_write","shell_run","fetch_url","web_search","mkdir","write_file","append_file","read_file","list_desktop","list_dir","apply_patch","git_action","load_skill","mcp_list","mcp_call"] {
             assert!(names.contains(&required), "missing schema: {}", required);
         }
+    }
+
+    #[test]
+    fn mcp_client_lists_and_calls_allowed_tool_via_stdio() {
+        let ws = workspace_dir().unwrap();
+        let cfg = ws.join(".uncanny-mcp.json");
+        let script = ws.join(".mcp-test-server.js");
+        let backup = fs::read_to_string(&cfg).ok();
+        let js = r#"
+const readline=require('readline');
+const rl=readline.createInterface({input:process.stdin});
+function send(o){process.stdout.write(JSON.stringify(o)+'\n');}
+rl.on('line',line=>{let m;try{m=JSON.parse(line)}catch(e){return}if(m.id===undefined)return;
+if(m.method==='initialize')send({jsonrpc:'2.0',id:m.id,result:{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'mock',version:'1'}}});
+else if(m.method==='tools/list')send({jsonrpc:'2.0',id:m.id,result:{tools:[{name:'echo',description:'echo'}]}});
+else if(m.method==='tools/call')send({jsonrpc:'2.0',id:m.id,result:{content:[{type:'text',text:'mcp-ok:'+(m.params.arguments.text||'')}]}});
+else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
+"#;
+        fs::write(&script, js).unwrap();
+        let config = json!([{
+            "name": "mock",
+            "command": "node",
+            "args": [script.to_string_lossy()],
+            "allow_tools": ["echo"]
+        }]);
+        fs::write(&cfg, serde_json::to_string(&config).unwrap()).unwrap();
+        let list = execute_tool_value(&json!({"name":"mcp_list"})).unwrap();
+        assert!(list.contains("mock") && list.contains("echo"), "list: {}", list);
+        let call = execute_tool_value(&json!({"name":"mcp_call","server":"mock","tool":"echo","arguments":{"text":"привет"}})).unwrap();
+        assert!(call.contains("mcp-ok:привет"), "call: {}", call);
+        let denied = execute_tool_value(&json!({"name":"mcp_call","server":"mock","tool":"danger","arguments":{}}));
+        assert!(denied.is_err());
+        let _ = fs::remove_file(&script);
+        let _ = fs::remove_file(&cfg);
+        if let Some(b) = backup { let _ = fs::write(&cfg, b); }
     }
 
     #[test]
