@@ -516,6 +516,151 @@ fn safe_desktop_path(rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+fn workspace_dir() -> Result<PathBuf, String> {
+    let base = if let Some(custom) = std::env::var_os("UNCANNY_WORKSPACE") {
+        PathBuf::from(custom)
+    } else if let Some(home) = std::env::var_os("USERPROFILE") {
+        PathBuf::from(home).join("uncanny-eye-workspace")
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home).join("uncanny-eye-workspace")
+    } else {
+        return Err("не найден домашний каталог".to_string());
+    };
+    if !base.is_dir() {
+        fs::create_dir_all(&base).map_err(|e| format!("не удалось создать рабочую папку: {}", e))?;
+    }
+    Ok(base)
+}
+
+fn safe_workspace_path(rel: &str) -> Result<PathBuf, String> {
+    let rel = rel.trim();
+    if rel.is_empty() {
+        return Ok(workspace_dir()?);
+    }
+    if rel.len() > 240 {
+        return Err("слишком длинный путь".to_string());
+    }
+    let mut out = workspace_dir()?;
+    for part in rel.split(|c| c == '/' || c == '\\') {
+        let part = part.trim();
+        if part.is_empty() || part == "." || part == ".." {
+            return Err("недопустимый путь (нельзя выходить за пределы рабочей папки)".to_string());
+        }
+        if part.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control()) {
+            return Err("недопустимые символы в пути".to_string());
+        }
+        out.push(part);
+    }
+    Ok(out)
+}
+
+fn grep_walk(dir: &std::path::Path, root: &std::path::Path, pat: &str, hits: &mut Vec<String>, depth: usize) {
+    if hits.len() >= 40 || depth > 8 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return; };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if hits.len() >= 40 {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".git" || name == "node_modules" || name == "target" || name == ".uncanny-todo.json" {
+            continue;
+        }
+        if path.is_dir() {
+            grep_walk(&path, root, pat, hits, depth + 1);
+        } else {
+            let Ok(meta) = entry.metadata() else { continue; };
+            if meta.len() > 600 * 1024 {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else { continue; };
+            let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+            for (idx, line) in text.lines().enumerate() {
+                if line.to_lowercase().contains(pat) {
+                    let trimmed: String = line.chars().take(220).collect();
+                    hits.push(format!("{}:{}: {}", rel, idx + 1, trimmed.trim()));
+                    if hits.len() >= 40 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run_shell_limited(command: &str) -> Result<String, String> {
+    let enabled = std::env::var("UNCANNY_ALLOW_SHELL").ok().as_deref() == Some("1");
+    if !enabled {
+        return Err("shell_run отключён политикой безопасности (включите UNCANNY_ALLOW_SHELL=1 для доверенной среды)".to_string());
+    }
+    let cmd_text = command.trim();
+    if cmd_text.is_empty() {
+        return Err("пустая команда".to_string());
+    }
+    if cmd_text.len() > 4000 {
+        return Err("слишком длинная команда".to_string());
+    }
+    let low = cmd_text.to_lowercase();
+    let denied = [
+        "format ", "shutdown", "restart-computer", "stop-computer", "bcdedit", "diskpart",
+        "reg delete", "reg add", "net user", "net localgroup", "takeown", "icacls",
+        "remove-item", "rm -rf", "rmdir /s", "del /s", "del /q", "cipher /w",
+        "invoke-expression", "iex(", "powershell -enc", "mshta", "wscript", "cscript",
+    ];
+    if denied.iter().any(|d| low.contains(d)) {
+        return Err("команда запрещена политикой безопасности".to_string());
+    }
+    let workspace = workspace_dir()?;
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd_text]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd_text]);
+        c
+    };
+    cmd.current_dir(&workspace).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить команду: {}", e))?;
+    let started = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    return Err("команда превысила лимит 20 секунд и была остановлена".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("ошибка ожидания команды: {}", e)),
+        }
+    }
+    let output = child.wait_with_output().map_err(|e| format!("ошибка чтения вывода: {}", e))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+    let err = String::from_utf8_lossy(&output.stderr);
+    if !err.trim().is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("[stderr]\n");
+        text.push_str(err.trim());
+    }
+    let truncated: String = text.chars().take(12000).collect();
+    let code = output.status.code().unwrap_or(-1);
+    Ok(format!("Команда (cwd: {}) завершена с кодом {}:\n{}", workspace.display(), code, truncated))
+}
+
 fn execute_tool_value(value: &Value) -> Result<String, String> {
     let name = value["name"].as_str().unwrap_or("").trim().to_lowercase();
     match name.as_str() {
@@ -601,6 +746,133 @@ fn execute_tool_value(value: &Value) -> Result<String, String> {
             let body = String::from_utf8_lossy(&out.stdout);
             let truncated: String = body.chars().take(12000).collect();
             Ok(format!("URL {}:\n{}", url, truncated))
+        }
+        "fs_list" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let target = safe_workspace_path(rel)?;
+            let items = list_entries(&target)?;
+            if items.is_empty() {
+                Ok(format!("Папка пуста: {}", target.display()))
+            } else {
+                Ok(format!("Содержимое {}:\n- {}", target.display(), items.join("\n- ")))
+            }
+        }
+        "fs_read" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let target = safe_workspace_path(rel)?;
+            let text = fs::read_to_string(&target).map_err(|e| format!("не удалось прочитать файл: {}", e))?;
+            let limit = value["limit"].as_u64().unwrap_or(18000).min(40000) as usize;
+            let offset = value["offset"].as_u64().unwrap_or(0) as usize;
+            let total = text.chars().count();
+            let slice: String = text.chars().skip(offset).take(limit).collect();
+            Ok(format!("Файл {} (символов: {}, показано с {}):\n{}", target.display(), total, offset, slice))
+        }
+        "fs_write" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let content = value["content"].as_str().unwrap_or("");
+            let target = safe_workspace_path(rel)?;
+            if target == workspace_dir()? {
+                return Err("fs_write требует путь к файлу, а не к корню workspace".to_string());
+            }
+            if target.is_dir() {
+                return Err("fs_write: путь указывает на папку".to_string());
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку: {}", e))?;
+            }
+            fs::write(&target, content.as_bytes()).map_err(|e| format!("не удалось записать файл: {}", e))?;
+            Ok(format!("Файл сохранён: {} ({} байт)", target.display(), content.len()))
+        }
+        "fs_append" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let content = value["content"].as_str().unwrap_or("");
+            let target = safe_workspace_path(rel)?;
+            if target == workspace_dir()? || target.is_dir() {
+                return Err("fs_append требует путь к файлу".to_string());
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку: {}", e))?;
+            }
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&target)
+                .map_err(|e| format!("не удалось открыть файл: {}", e))?;
+            file.write_all(content.as_bytes()).map_err(|e| format!("не удалось дописать файл: {}", e))?;
+            Ok(format!("Файл дополнен: {} (+{} байт)", target.display(), content.len()))
+        }
+        "fs_delete" => {
+            let rel = value["path"].as_str().unwrap_or("");
+            let target = safe_workspace_path(rel)?;
+            if target == workspace_dir()? {
+                return Err("нельзя удалить корень workspace".to_string());
+            }
+            if !target.exists() {
+                return Err("файл или папка не найдены".to_string());
+            }
+            if target.is_dir() {
+                fs::remove_dir(&target).map_err(|e| format!("не удалось удалить папку (она должна быть пустой): {}", e))?;
+                Ok(format!("Папка удалена: {}", target.display()))
+            } else {
+                fs::remove_file(&target).map_err(|e| format!("не удалось удалить файл: {}", e))?;
+                Ok(format!("Файл удалён: {}", target.display()))
+            }
+        }
+        "grep" => {
+            let pattern = value["pattern"].as_str().unwrap_or("").trim().to_lowercase();
+            if pattern.is_empty() {
+                return Err("grep требует pattern".to_string());
+            }
+            if pattern.chars().count() > 120 {
+                return Err("слишком длинный pattern".to_string());
+            }
+            let rel = value["path"].as_str().unwrap_or("");
+            let root = workspace_dir()?;
+            let base = if rel.trim().is_empty() { root.clone() } else { safe_workspace_path(rel)? };
+            if base.is_file() {
+                let text = fs::read_to_string(&base).unwrap_or_default();
+                let mut hits = Vec::new();
+                for (idx, line) in text.lines().enumerate() {
+                    if line.to_lowercase().contains(&pattern) {
+                        hits.push(format!("{}:{}: {}", rel, idx + 1, line.chars().take(220).collect::<String>().trim()));
+                        if hits.len() >= 40 { break; }
+                    }
+                }
+                return Ok(if hits.is_empty() { "Совпадений нет.".to_string() } else { format!("Найдено:\n{}", hits.join("\n")) });
+            }
+            let mut hits = Vec::new();
+            grep_walk(&base, &root, &pattern, &mut hits, 0);
+            if hits.is_empty() {
+                Ok("Совпадений нет.".to_string())
+            } else {
+                Ok(format!("Найдено (до 40):\n{}", hits.join("\n")))
+            }
+        }
+        "shell_run" => {
+            let command = value["command"].as_str().unwrap_or("");
+            run_shell_limited(command)
+        }
+        "todo_write" => {
+            let items = value["items"].clone();
+            let arr = items.as_array().cloned().unwrap_or_default();
+            let path = workspace_dir()?.join(".uncanny-todo.json");
+            let pretty = serde_json::to_string_pretty(&arr).map_err(|e| e.to_string())?;
+            fs::write(&path, pretty.as_bytes()).map_err(|e| format!("не удалось сохранить todo: {}", e))?;
+            let lines: Vec<String> = arr
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let text = if let Some(s) = item.as_str() {
+                        s.to_string()
+                    } else {
+                        let done = item["done"].as_bool().unwrap_or(false);
+                        let title = item["title"].as_str().or(item["text"].as_str()).unwrap_or("");
+                        format!("[{}] {}", if done { "x" } else { " " }, title)
+                    };
+                    format!("{}. {}", i + 1, text)
+                })
+                .collect();
+            Ok(format!("Список задач сохранён ({}):\n{}", arr.len(), lines.join("\n")))
         }
         _ => Err(format!("неизвестное действие: {}", name)),
     }
@@ -1301,6 +1573,38 @@ mod tests {
         assert!(bad_url.is_err());
         let dir = desktop_dir().unwrap().join(&name);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_tools_fs_grep_todo_and_path_guard() {
+        let name = format!("uncanny_ws_selftest_{}", std::process::id());
+        let base = workspace_dir().unwrap();
+        let _ = fs::remove_dir_all(base.join(&name));
+        let file_rel = format!("{}/notes/todo.txt", name);
+
+        let wr = execute_tool_value(&json!({"name":"fs_write","path":file_rel,"content":"Первая строка\nНужно купить шаурму\n"})).unwrap();
+        assert!(wr.contains("сохранён"));
+        let ap = execute_tool_value(&json!({"name":"fs_append","path":file_rel,"content":"Третья строка"})).unwrap();
+        assert!(ap.contains("дополнен"));
+        let rd = execute_tool_value(&json!({"name":"fs_read","path":file_rel,"limit":200})).unwrap();
+        assert!(rd.contains("Первая строка") && rd.contains("Третья строка"));
+        let gr = execute_tool_value(&json!({"name":"grep","pattern":"шаурм","path":name})).unwrap();
+        assert!(gr.contains("notes/todo.txt") || gr.contains("notes\\todo.txt"));
+        let ls = execute_tool_value(&json!({"name":"fs_list","path":format!("{}/notes", name)})).unwrap();
+        assert!(ls.contains("todo.txt"));
+
+        assert!(execute_tool_value(&json!({"name":"fs_write","path":"../escape.txt","content":"x"})).is_err());
+        assert!(execute_tool_value(&json!({"name":"fs_read","path":"../escape.txt"})).is_err());
+        assert!(execute_tool_value(&json!({"name":"fs_write","path":"C:/Windows/win.ini","content":"x"})).is_err());
+        assert!(execute_tool_value(&json!({"name":"fs_delete","path":""})).is_err());
+
+        let todo = execute_tool_value(&json!({"name":"todo_write","items":["Проверить сборку",{"title":"Написать тест","done":true}]})).unwrap();
+        assert!(todo.contains("[x] Написать тест"));
+        let _ = fs::remove_file(base.join(".uncanny-todo.json"));
+
+        let rm = execute_tool_value(&json!({"name":"fs_delete","path":file_rel})).unwrap();
+        assert!(rm.contains("удалён"));
+        let _ = fs::remove_dir_all(base.join(&name));
     }
 
     #[test]
