@@ -3414,4 +3414,13 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         assert!(!is_transient_router_error("Истекло время ожидания ответа"));
         assert!(!is_transient_router_error("не задан UNCANNY_LOCAL_API_KEY"));
     }
+
+    #[test]
+    fn system_prompt_stays_compact_for_32k_local_models() {
+        let chars = super::SYSTEM_PROMPT.chars().count();
+        assert!(chars > 500, "system prompt unexpectedly small: {}", chars);
+        assert!(chars <= 6500, "system prompt too large for 32K local context: {}", chars);
+        assert!(super::SYSTEM_PROMPT.contains("fs_read"));
+        assert!(super::SYSTEM_PROMPT.contains("load_skill"));
+    }
 }

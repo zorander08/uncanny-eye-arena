@@ -33,7 +33,7 @@
 - Навыки в `skills/`: `eye-control`, `cursor-awareness`, `overlay-interaction`, `agent-communication`, `tool-safety` (актуализирован `447b0ec`), `coding-workflow`, `debugging`, `context-management`.
 
 ## Проверки
-- `cargo test -j 2 --manifest-path agent-shell\src-tauri\Cargo.toml`: **33 passed, 0 failed**.
+- `cargo test -j 2 --manifest-path agent-shell\src-tauri\Cargo.toml`: **34 passed, 0 failed** (включая тест компактности системного промпта: ≤6500 символов под контекст 32K, ~5.6K символов / ~1.8K токенов; 8 навыков по 400–1900 символов).
 - `npm run typecheck`: ок.
 - `node --test tests/eye.test.mjs`: **14/14**.
 - `npm run build`: `dist/index.html` ≈ 1 135.73 kB (gzip ≈ 446.43 kB).
