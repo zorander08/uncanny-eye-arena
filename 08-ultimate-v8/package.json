@@ -11,7 +11,8 @@
     "test": "node --test tests/eye.test.mjs",
     "wasm:build": "node scripts/build-wasm.mjs",
     "wasm:verify": "node scripts/verify-wasm.mjs",
-    "bench:wasm": "node scripts/bench-wasm.mjs"
+    "bench:wasm": "node scripts/bench-wasm.mjs",
+    "bench:qwen4": "node scripts/bench-qwen4.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.3.2",

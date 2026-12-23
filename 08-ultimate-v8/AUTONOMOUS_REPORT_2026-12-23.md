@@ -59,6 +59,6 @@
 - Вернуться на основную: `git switch main`.
 
 ## Дальше (после поднятия локального сервера)
-- Бенчмарк Qwen4/PolyStrata: health-check, время ответа, качество tool-calling на 32K, сравнение `reasoning_effort low/high`.
+- Бенчмарк Qwen4/PolyStrata: `node scripts/bench-qwen4.mjs` (health-check `/models`, 3 сценария: короткий ответ, нативный tool_call, код; avg/p50/min/max, tok/s, tool_calls) — готовый харнесс `scripts/bench-qwen4.mjs`, офлайн печатает `offline` и выходит с кодом 2.
 - Browser/computer-use MCP в allowlist.
 - Streaming/таймлайн шагов в UI.
