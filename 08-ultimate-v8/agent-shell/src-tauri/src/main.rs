@@ -294,6 +294,13 @@ async fn check_agent_provider(model: Option<String>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn load_agent_session(session_id: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || agent_backend::load_session_history(&session_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_shell_state(state: State<ShellState>) -> Value {
     json!({
         "click_through": state.click_through.load(Ordering::SeqCst),
@@ -418,7 +425,8 @@ fn main() {
             run_agent_prompt,
             cancel_agent_prompt,
             respond_agent_permission,
-            check_agent_provider
+            check_agent_provider,
+            load_agent_session
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uncanny Eye shell");

@@ -326,6 +326,7 @@ export function AgentShell() {
   const readDelay = useRef(0);
   const returnTimer = useRef(0);
   const [pendingSession, setPendingSession] = useState('');
+  const restoredRef = useRef<Set<string>>(new Set());
   const selectSession = (id: string) => {
     activeRef.current = id;
     setActiveSession(id);
@@ -561,6 +562,33 @@ export function AgentShell() {
       setStatus('История только в памяти');
     }
   }, [sessions, activeSession, history]);
+
+  // Local memory recovery: if localStorage lost a chat, restore it from the
+  // Rust JSONL session journal (workspace/.uncanny-sessions/<id>.jsonl).
+  useEffect(() => {
+    const sid = activeSession;
+    if (!sid || busyRef.current || (history[sid]?.length ?? 0) > 0 || restoredRef.current.has(sid)) return;
+    restoredRef.current.add(sid);
+    const invoke = (window as any).__TAURI__?.core?.invoke;
+    if (typeof invoke !== 'function') return;
+    void invoke('load_agent_session', { sessionId: sid })
+      .then((rows: any) => {
+        if (!Array.isArray(rows) || rows.length === 0) return;
+        setHistory((prev) => {
+          if ((prev[sid]?.length ?? 0) > 0) return prev;
+          const msgs: ChatMessage[] = [];
+          rows.slice(-100).forEach((r: any, i: number) => {
+            if (typeof r?.user === 'string' && r.user.trim()) msgs.push({ id: `restored-${sid}-${i}-u`, role: 'user', text: r.user });
+            if (typeof r?.assistant === 'string' && r.assistant.trim()) msgs.push({ id: `restored-${sid}-${i}-a`, role: 'assistant', text: r.assistant });
+          });
+          if (msgs.length === 0) return prev;
+          const title = (msgs.find((m) => m.role === 'user')?.text || 'Восстановленная сессия').trim().slice(0, 60);
+          setSessions((sp) => sp.map((s) => (s.id === sid && s.title === 'Новая сессия' ? { ...s, title } : s)));
+          return { ...prev, [sid]: msgs };
+        });
+      })
+      .catch(() => {});
+  }, [activeSession, history]);
 
   useEffect(() => {
     try {

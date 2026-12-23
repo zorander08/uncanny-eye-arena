@@ -463,3 +463,5 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 
 Дополнение 04:10: для Qwen4/PolyStrata в запрос добавляются `reasoning_effort` (`UNCANNY_QWEN_REASONING`, default `low`) и `chat_template_kwargs.preserve_thinking=false`, чтобы блоки размышлений не раздували контекст следующих раундов. Тест `qwen4_body_defaults_limit_thinking_but_leave_other_models`, shell-тестов 29.
 
+Дополнение 04:25: восстановление чата из локального JSONL-журнала (`load_session_history` в Rust, команда `load_agent_session`, эффект в AgentShell — при пустой истории сессии поднимает до 100 записей и обновляет заголовок); тест `session_history_restores_from_jsonl_log`, shell-тестов 30.
+

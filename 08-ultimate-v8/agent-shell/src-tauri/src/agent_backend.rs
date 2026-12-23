@@ -751,6 +751,33 @@ fn append_session_log(session_id: &str, prompt: &str, output: &str, engine: &str
     writeln!(file, "{}", record).map_err(|e| e.to_string())
 }
 
+/// Read the local JSONL journal for a session so the UI can restore a chat
+/// after localStorage was cleared or the frontend crashed.
+pub fn load_session_history(session_id: &str) -> Value {
+    let safe_id: String = session_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(64)
+        .collect();
+    if safe_id.is_empty() {
+        return json!([]);
+    }
+    let path = match workspace_dir() {
+        Ok(w) => w.join(".uncanny-sessions").join(format!("{}.jsonl", safe_id)),
+        Err(_) => return json!([]),
+    };
+    let Ok(text) = fs::read_to_string(&path) else { return json!([]) };
+    let mut records: Vec<Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|r| r["user"].is_string() || r["assistant"].is_string())
+        .collect();
+    if records.len() > 100 {
+        records = records.split_off(records.len() - 100);
+    }
+    json!(records)
+}
+
 /// Persist a large tool output inside the workspace so it can be inspected
 /// later without overflowing the local model's 32–64K context window.
 fn save_artifact(text: &str) -> Result<String, String> {
@@ -3172,5 +3199,20 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         let mut poly = json!({"model":"qwen4"});
         apply_qwen4_body_defaults(&mut poly, "polystrata-qwen4");
         assert_eq!(poly["chat_template_kwargs"]["preserve_thinking"], false);
+    }
+
+    #[test]
+    fn session_history_restores_from_jsonl_log() {
+        let id = format!("s-restore-{}", std::process::id());
+        let _ = append_session_log(&id, "привет", "здравствуйте", "uncanny-builtin");
+        let _ = append_session_log(&id, "второй", "ответ", "localrouter");
+        let rows = load_session_history(&id);
+        let arr = rows.as_array().unwrap();
+        assert!(arr.len() >= 2);
+        assert_eq!(arr.last().unwrap()["user"], "второй");
+        assert_eq!(arr.last().unwrap()["assistant"], "ответ");
+        let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let _ = fs::remove_file(workspace_dir().unwrap().join(".uncanny-sessions").join(format!("{}.jsonl", safe)));
+        assert!(load_session_history("").as_array().unwrap().is_empty());
     }
 }
