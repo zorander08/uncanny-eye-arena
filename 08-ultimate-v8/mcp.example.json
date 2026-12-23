@@ -1,0 +1,44 @@
+{
+  "servers": [
+    {
+      "name": "playwright",
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"],
+      "env": {},
+      "enabled": false,
+      "allow_tools": [
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_take_screenshot",
+        "browser_click",
+        "browser_type",
+        "browser_press_key",
+        "browser_wait_for"
+      ]
+    },
+    {
+      "name": "chrome-devtools",
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@latest"],
+      "env": {},
+      "enabled": false,
+      "allow_tools": [
+        "navigate_page",
+        "take_snapshot",
+        "take_screenshot",
+        "click",
+        "fill",
+        "list_console_messages",
+        "list_network_requests"
+      ]
+    },
+    {
+      "name": "cua",
+      "command": "dsh",
+      "args": ["--profile", "cua-mcp"],
+      "env": { "DSH_CUA_CONSENT": "elicit" },
+      "enabled": false,
+      "allow_tools": ["*"]
+    }
+  ]
+}

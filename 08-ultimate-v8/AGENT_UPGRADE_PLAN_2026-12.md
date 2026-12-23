@@ -401,7 +401,7 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 ### P2 — «суперспособности»
 
 - [x] MCP client (stdio JSON-RPC: initialize, tools/list, tools/call; конфиг `workspace/.uncanny-mcp.json`, обязательный `allow_tools`, таймаут 10 с, тест с mock Node-сервером).
-- [ ] Browser/computer-use через MCP (по разрешению).
+- [~] Browser/computer-use через MCP: готов шаблон `mcp.example.json` (playwright, chrome-devtools, cua; по умолчанию `enabled:false`) и документация; подключение — скопировать нужный сервер в `workspace/.uncanny-mcp.json`, включить и сузить `allow_tools`. Сами серверы в проект не встроены.
 - [x] `schedule_task` / `list_scheduled` / `cancel_scheduled`: отложенные задачи в `workspace/.uncanny-schedules.json`, фоновый таймер в shell (каждые 10 с) шлёт `agent-reminder`, AgentShell автоматически запускает prompt (очередь, если агент занят).
 - [x] Субагент `spawn_task {prompt, model?}`: чистый контекст без инструментов, модели `local-free` (по умолчанию), `local-coding-free`, `local-router`, `qwen4-local`, `builtin`; ответ до 6000 символов возвращается в основной диалог.
 - [x] Прогресс шагов и результаты инструментов в UI (панель `.agent-progress`), live-события `agent-progress`; стриминг токенов не делался.

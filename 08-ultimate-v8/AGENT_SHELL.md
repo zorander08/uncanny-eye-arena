@@ -79,3 +79,9 @@ cargo run --locked --manifest-path agent-shell/src-tauri/Cargo.toml
 - Инструменты `schedule_task` (`prompt`, `in_minutes`), `list_scheduled`, `cancel_scheduled` (`id`): хранятся в `workspace/.uncanny-schedules.json`.
 - Shell запускает фоновый таймер (каждые 10 с): `agent_backend::take_due_tasks()` забирает созревшие задачи и шлёт Tauri-событие `agent-reminder` `{id, prompt}`.
 - AgentShell слушает `agent-reminder`: показывает тост «Напоминание: …» и автоматически запускает prompt через `submit`; если агент занят — ставит в очередь и выполняет после завершения текущего ответа. 31 Rust-тест.
+
+## MCP: подключение браузера и computer-use
+- Шаблон: `08-ultimate-v8/mcp.example.json` (playwright, chrome-devtools, cua — все `enabled: false`).
+- Скопируйте нужный сервер в `%USERPROFILE%\uncanny-eye-workspace\.uncanny-mcp.json` (или `UNCANNY_WORKSPACE`), поставьте `enabled: true` и оставьте в `allow_tools` только нужные инструменты (`"*"` разрешает все — используйте осознанно).
+- Агент увидит серверы через `mcp_list` и вызовет разрешённые инструменты через `mcp_call` (stdio JSON-RPC, initialize → tools/list → tools/call, таймаут 10 с).
+- `dsh --profile cua-mcp` требует установленный DeepSeek Harness CLI и consent; для Playwright/Chrome DevTools нужен Node/npx.
