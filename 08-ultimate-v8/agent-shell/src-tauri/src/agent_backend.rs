@@ -2136,6 +2136,7 @@ fn run_localrouter_tool_loop_with(
             return Ok(("Остановлено по таймауту 180 секунд.".to_string(), facts));
         }
         emit_progress(&format!("Раунд {}: запрос к модели…", round + 1));
+        trim_loop_messages(&mut messages, 26_000);
         let msg = router_chat_with_fallback(base, key, preferred, &messages, Some(&tools))?;
         let content = msg["content"].as_str().unwrap_or("").trim().to_string();
         let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
@@ -2328,6 +2329,31 @@ fn context(history: &[Value], prompt: &str) -> Vec<Value> {
     };
     messages.push(json!({"role":"user", "content": prompt_text}));
     messages
+}
+
+/// Keep a multi-round tool loop inside a local model's context window.
+/// The system prompt and the newest steps stay intact; the oldest complete
+/// assistant/tool step is dropped when the conversation exceeds the budget.
+fn trim_loop_messages(messages: &mut Vec<Value>, budget_chars: usize) {
+    let message_len = |m: &Value| -> usize {
+        let content = m["content"].as_str().map(|s| s.chars().count()).unwrap_or(0);
+        let calls = m["tool_calls"].as_array().map(|a| a.iter().map(|c| c.to_string().chars().count()).sum()).unwrap_or(0);
+        content + calls + 24
+    };
+    let mut total: usize = messages.iter().map(message_len).sum();
+    while total > budget_chars && messages.len() > 6 {
+        let idx = messages.iter().skip(1).position(|m| m["role"].as_str() == Some("assistant")).map(|p| p + 1);
+        let Some(idx) = idx else { break };
+        if idx + 4 >= messages.len() {
+            break;
+        }
+        let removed = messages.remove(idx);
+        total = total.saturating_sub(message_len(&removed));
+        while idx < messages.len() && messages[idx]["role"].as_str() == Some("tool") {
+            let removed = messages.remove(idx);
+            total = total.saturating_sub(message_len(&removed));
+        }
+    }
 }
 
 fn call_localrouter(
@@ -3090,5 +3116,24 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         // Without a UI sink installed the gate is transparent (headless/tests).
         assert!(!permission_sink_installed());
         assert!(request_permission("shell_run", &json!({"command":"echo test"})).is_ok());
+    }
+
+    #[test]
+    fn trim_loop_messages_keeps_system_and_recent_steps() {
+        let mut msgs = vec![json!({"role":"system","content":"sys"})];
+        for i in 0..8 {
+            msgs.push(json!({"role":"assistant","content":"","tool_calls":[{"id":format!("c{}",i),"type":"function","function":{"name":"fs_read","arguments":"{}"}}]}));
+            msgs.push(json!({"role":"tool","tool_call_id":format!("c{}",i),"content":"x".repeat(5000)}));
+        }
+        msgs.push(json!({"role":"user","content":"final"}));
+        let before = msgs.len();
+        trim_loop_messages(&mut msgs, 12_000);
+        assert!(msgs.len() < before, "old tool steps must be dropped");
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs.last().unwrap()["content"], "final");
+        // No orphan tool message whose assistant call was dropped.
+        let first_tool = msgs.iter().position(|m| m["role"] == "tool").unwrap();
+        assert_eq!(msgs[first_tool - 1]["role"], "assistant");
+        assert!(msgs[first_tool - 1]["tool_calls"].is_array());
     }
 }
