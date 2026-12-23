@@ -308,6 +308,7 @@ export function AgentShell() {
   const [status, setStatus] = useState(native ? 'Агент готов' : 'Локальный режим');
   const [micNote, setMicNote] = useState('');
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [progressSteps, setProgressSteps] = useState<string[]>([]);
   const chatRef = useRef<HTMLDivElement>(null);
   const eyeRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -332,6 +333,7 @@ export function AgentShell() {
     stopReading();
     holdUntilRef.current = 0;
     setToast(null);
+    setProgressSteps([]);
   };
 
   const aimAtPoint = useCallback((cx: number, cy: number, duration = 0.22, noticeCursor = false) => {
@@ -433,6 +435,7 @@ export function AgentShell() {
     let unsub: (() => void) | null = null;
     let unsubVoice: (() => void) | null = null;
     let unlistenCursor: (() => void) | null = null;
+    let unlistenProgress: (() => void) | null = null;
 
     const saved = loadSavedConfig();
     EyeController.create(saved ?? undefined)
@@ -493,12 +496,25 @@ export function AgentShell() {
           else un();
         })
         .catch(() => {});
+      tauri.event
+        .listen('agent-progress', (event: { payload?: { message?: unknown } }) => {
+          const message = event?.payload?.message;
+          if (typeof message === 'string' && message.trim()) {
+            setProgressSteps((prev) => [...prev.slice(-4), message.trim()]);
+          }
+        })
+        .then((un: () => void) => {
+          if (alive) unlistenProgress = un;
+          else un();
+        })
+        .catch(() => {});
     }
 
     return () => {
       alive = false;
       window.removeEventListener('pointermove', onMove);
       unlistenCursor?.();
+      unlistenProgress?.();
       stopReading();
       clearTimeout(returnTimer.current);
       clearTimeout(voiceTimerRef.current);
@@ -563,6 +579,7 @@ export function AgentShell() {
     stopReading();
     holdUntilRef.current = 0;
     setToast(null);
+    setProgressSteps([]);
     const ctrl = ctrlRef.current;
     ctrl?.setEmotion('neutral', { intensity: 0.78 });
     // Fresh session: relaxed open gaze toward the user, not locked down at
@@ -622,6 +639,7 @@ export function AgentShell() {
       holdUntilRef.current = performance.now() + 120000;
       stopReading();
       setToast(null);
+      setProgressSteps([]);
       setBusy(true);
       setPendingSession(sid);
       clearTimeout(returnTimer.current);
@@ -696,6 +714,7 @@ export function AgentShell() {
       busyRef.current = false;
       setBusy(false);
       setPendingSession('');
+      setProgressSteps([]);
       setStatus(native ? 'Агент готов' : 'Локальный режим');
       if (activeRef.current !== sid) return;
       setToast({ id: Date.now(), text: reply.replace(/\s+/g, ' ').trim().slice(0, 220) });
@@ -733,6 +752,7 @@ export function AgentShell() {
     busyRef.current = false;
     setBusy(false);
     setPendingSession('');
+    setProgressSteps([]);
     holdUntilRef.current = 0;
     stopReading();
     setStatus('Остановлено');
@@ -969,6 +989,17 @@ export function AgentShell() {
             >
               <X size={12} />
             </button>
+          </div>
+        )}
+
+        {busy && activeSession === pendingSession && progressSteps.length > 0 && (
+          <div className="agent-progress" role="status" aria-live="polite" aria-label="Шаги агента">
+            {progressSteps.slice(-3).map((step, i, arr) => (
+              <div key={`${i}-${step}`} className={`agent-progress-step${i === arr.length - 1 ? ' is-current' : ''}`}>
+                <span className="agent-progress-dot" aria-hidden="true" />
+                <span>{step}</span>
+              </div>
+            ))}
           </div>
         )}
 

@@ -917,6 +917,81 @@
 }
 .agent-eye-fps strong { transition: color .35s ease; }
 
+/* Live agent progress: compact terminal-like timeline above the composer. */
+.agent-progress {
+  position: absolute;
+  left: 50%;
+  bottom: 118px;
+  z-index: 24;
+  transform: translateX(-50%);
+  width: min(620px, 76%);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 13px 9px 12px;
+  border: 1px solid rgba(92, 136, 255, .2);
+  border-left: 2px solid #5b7cff;
+  border-radius: 10px;
+  background: rgba(12, 16, 26, .92);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .32);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+  animation: agentProgressIn .18s ease-out both;
+}
+.agent-main.is-split .agent-progress {
+  left: 25%;
+  width: min(560px, 44%);
+}
+.agent-progress-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: #7f8db0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-progress-step > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-progress-step.is-current {
+  color: #dfe7fb;
+}
+.agent-progress-dot {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .55;
+}
+.agent-progress-step.is-current .agent-progress-dot {
+  opacity: 1;
+  background: #7ea0ff;
+  box-shadow: 0 0 0 3px rgba(110, 150, 255, .16);
+  animation: agentProgressPulse 1.4s ease-in-out infinite;
+}
+@keyframes agentProgressIn {
+  from { opacity: 0; transform: translate(-50%, 6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@keyframes agentProgressPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(110, 150, 255, .12); }
+  50% { box-shadow: 0 0 0 5px rgba(110, 150, 255, .22); }
+}
+@media (max-width: 860px) {
+  .agent-main.is-split .agent-progress,
+  .agent-progress {
+    left: 50%;
+    width: min(92%, 560px);
+  }
+}
+
 @media(prefers-reduced-motion:reduce){.agent-shell *{animation:none!important;transition:none!important}}
 
 /* Quick emotions caption on empty/new sessions. */
@@ -938,3 +1013,5 @@
   text-transform: uppercase;
   white-space: nowrap;
 }
+
+@media(prefers-reduced-motion:reduce){.agent-progress,.agent-progress-step.is-current .agent-progress-dot{animation:none!important}}

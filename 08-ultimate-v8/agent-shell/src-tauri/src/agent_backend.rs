@@ -14,6 +14,29 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+pub type ProgressSink = Box<dyn Fn(&str) + Send + Sync>;
+static PROGRESS_SINK: OnceLock<Mutex<Option<ProgressSink>>> = OnceLock::new();
+
+/// Install a callback (e.g. Tauri event emitter) that receives short progress
+/// messages while the agent works: model calls, tool steps, cancellation.
+pub fn set_progress_sink(sink: Option<ProgressSink>) {
+    let holder = PROGRESS_SINK.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = holder.lock() {
+        *guard = sink;
+    }
+}
+
+fn emit_progress(message: &str) {
+    if let Some(holder) = PROGRESS_SINK.get() {
+        if let Ok(guard) = holder.lock() {
+            if let Some(cb) = guard.as_ref() {
+                cb(message);
+            }
+        }
+    }
+}
 
 static ARTIFACT_SEQ: AtomicU64 = AtomicU64::new(1);
 static CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
@@ -1691,13 +1714,17 @@ fn run_prompt_tool_loop(
     let mut seen: HashMap<String, u32> = HashMap::new();
     for round in 0..MAX_ROUNDS {
         if cancel_requested() {
+            emit_progress("Остановлено пользователем.");
             return Ok(("Остановлено пользователем.".to_string(), facts));
         }
+        emit_progress(&format!("Раунд {}: запрос к модели…", round + 1));
         let text = call_external(provider, &round_prompt, history, model_id)?;
         let (cleaned, results) = parse_tool_directives(&text);
         if results.is_empty() {
+            emit_progress("Формирую ответ…");
             return Ok((cleaned, facts));
         }
+        emit_progress(&format!("Раунд {}: выполняю инструменты ({})…", round + 1, results.len()));
         let mut round_facts = Vec::new();
         for result in results {
             match result {
@@ -1874,11 +1901,14 @@ fn run_localrouter_tool_loop_with(
     let started = std::time::Instant::now();
     for round in 0..MAX_ROUNDS {
         if cancel_requested() {
+            emit_progress("Остановлено пользователем.");
             return Ok(("Остановлено пользователем.".to_string(), facts));
         }
         if started.elapsed().as_secs() > MAX_TIME_SECS {
+            emit_progress("Остановлено по таймауту.");
             return Ok(("Остановлено по таймауту 180 секунд.".to_string(), facts));
         }
+        emit_progress(&format!("Раунд {}: запрос к модели…", round + 1));
         let msg = router_chat_with_fallback(base, key, preferred, &messages, Some(&tools))?;
         let content = msg["content"].as_str().unwrap_or("").trim().to_string();
         let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
@@ -1889,8 +1919,10 @@ fn run_localrouter_tool_loop_with(
                     messages.push(json!({"role":"user","content":"Дай краткий итог выполненных действий без вызова инструментов."}));
                     continue;
                 }
+                emit_progress("Формирую ответ…");
                 return Ok((cleaned, facts));
             }
+            emit_progress(&format!("Выполняю инструменты ({})…", results.len()));
             let mut round_facts = Vec::new();
             for result in results {
                 match result {
@@ -1911,6 +1943,7 @@ fn run_localrouter_tool_loop_with(
             messages.push(json!({"role":"user","content":format!("[Результаты выполненных действий]\n{}\n\nПродолжи задачу или дай краткий итог.", round_facts.join("\n"))}));
             continue;
         }
+        emit_progress(&format!("Раунд {}: обрабатываю результат…", round + 1));
         // Preserve only the standard protocol fields so strict servers accept
         // the assistant turn back in the conversation.
         let mut assistant_msg = json!({"role":"assistant","content": msg["content"].clone(), "tool_calls": tool_calls});
@@ -1921,10 +1954,12 @@ fn run_localrouter_tool_loop_with(
         let mut round_failed_repeat = false;
         for (idx, tc) in tool_calls.iter().enumerate() {
             if cancel_requested() {
+                emit_progress("Остановлено пользователем.");
                 return Ok(("Остановлено пользователем.".to_string(), facts));
             }
             let id = tc["id"].as_str().unwrap_or("call").to_string();
             let name = tc["function"]["name"].as_str().or(tc["name"].as_str()).unwrap_or("").trim().to_lowercase();
+            emit_progress(&format!("Шаг {}: {}({})", round + 1, if name.is_empty() { "tool" } else { name.as_str() }, tc["function"]["arguments"].as_str().unwrap_or("").chars().take(80).collect::<String>()));
             let args_val = match &tc["function"]["arguments"] {
                 Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
                 Value::Object(o) => Value::Object(o.clone()),

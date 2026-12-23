@@ -245,13 +245,25 @@ fn spawn_cursor_tracker(_handle: AppHandle) {}
 
 #[tauri::command]
 async fn run_agent_prompt(
+    app: AppHandle,
     prompt: String,
     session_id: Option<String>,
     model: Option<String>,
     history: Option<Vec<Value>>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        agent_backend::run(&prompt, session_id.as_deref(), model.as_deref(), history.as_deref().unwrap_or_default())
+        let emitter = app.clone();
+        agent_backend::set_progress_sink(Some(Box::new(move |message: &str| {
+            let _ = emitter.emit("agent-progress", json!({ "message": message }));
+        })));
+        let result = agent_backend::run(
+            &prompt,
+            session_id.as_deref(),
+            model.as_deref(),
+            history.as_deref().unwrap_or_default(),
+        );
+        agent_backend::set_progress_sink(None);
+        result
     })
     .await
     .map_err(|e| e.to_string())?
