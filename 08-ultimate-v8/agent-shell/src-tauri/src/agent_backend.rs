@@ -246,8 +246,19 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
             _ => d_int.unwrap_or(0.86),
         };
         if !facts.is_empty() {
-            let base = if after_eye.is_empty() { "Готово.".to_string() } else { after_eye };
-            (format!("{}\n\n{}", base, facts.join("\n")), em, inten, d_act, p)
+            if after_eye.trim().is_empty() {
+                // The model finished without prose: return bounded facts so the
+                // user still sees what actually happened, without dumping huge
+                // file contents into the chat.
+                let summary = facts
+                    .iter()
+                    .map(|f| f.chars().take(400).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (summary, em, inten, d_act, p)
+            } else {
+                (after_eye, em, inten, d_act, p)
+            }
         } else if forced.is_some() || (is_builtin_command(clean) && clean.chars().count() <= 180) {
             let (b_text, b_em, b_amp, b_act) = builtin_reply(clean);
             (b_text, b_em, b_amp, b_act, p)
@@ -690,10 +701,17 @@ fn safe_desktop_path(rel: &str) -> Result<PathBuf, String> {
 fn workspace_dir() -> Result<PathBuf, String> {
     let base = if let Some(custom) = std::env::var_os("UNCANNY_WORKSPACE") {
         PathBuf::from(custom)
-    } else if let Some(home) = std::env::var_os("USERPROFILE") {
-        PathBuf::from(home).join("uncanny-eye-workspace")
-    } else if let Some(home) = std::env::var_os("HOME") {
-        PathBuf::from(home).join("uncanny-eye-workspace")
+    } else if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home = PathBuf::from(home);
+        // The local UNCANNY EYE project collection lives in Downloads\uncanny-eye;
+        // when it exists the agent works directly on the real project instead of
+        // an empty sandbox. Override with UNCANNY_WORKSPACE when needed.
+        let project_root = home.join("Downloads").join("uncanny-eye");
+        if project_root.is_dir() {
+            project_root
+        } else {
+            home.join("uncanny-eye-workspace")
+        }
     } else {
         return Err("не найден домашний каталог".to_string());
     };
@@ -900,7 +918,7 @@ fn run_git_action_in(dir: &std::path::Path, action: &str, message: &str) -> Resu
     }
 }
 
-fn run_shell_limited(command: &str) -> Result<String, String> {
+fn run_shell_limited(command: &str, timeout_override: Option<u64>) -> Result<String, String> {
     let disabled = std::env::var("UNCANNY_ALLOW_SHELL").ok().as_deref() == Some("0");
     if disabled {
         return Err("shell_run отключён настройкой UNCANNY_ALLOW_SHELL=0".to_string());
@@ -940,14 +958,22 @@ fn run_shell_limited(command: &str) -> Result<String, String> {
     }
     let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить команду: {}", e))?;
     let started = std::time::Instant::now();
-    let timeout = std::time::Duration::from_secs(20);
+    let timeout_secs = timeout_override
+        .unwrap_or_else(|| {
+            std::env::var("UNCANNY_SHELL_TIMEOUT")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(30)
+        })
+        .clamp(5, 600);
+    let timeout = std::time::Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
                 if started.elapsed() > timeout {
                     let _ = child.kill();
-                    return Err("команда превысила лимит 20 секунд и была остановлена".to_string());
+                    return Err(format!("команда превысила лимит {} секунд и была остановлена", timeout_secs));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
@@ -1219,7 +1245,8 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
         }
         "shell_run" => {
             let command = value["command"].as_str().unwrap_or("");
-            run_shell_limited(command)
+            let timeout_override = value["timeout_sec"].as_u64();
+            run_shell_limited(command, timeout_override)
         }
         "mcp_list" => {
             let servers = load_mcp_config()?;
@@ -2108,7 +2135,7 @@ fn ai_tool_schemas() -> Value {
         {"type":"function","function":{"name":"list_scheduled","description":"Показать запланированные отложенные задачи.","parameters":{"type":"object","properties":{},"required":[]}}},
         {"type":"function","function":{"name":"cancel_scheduled","description":"Отменить запланированную задачу по id.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
         {"type":"function","function":{"name":"spawn_task","description":"Субагент с чистым контекстом: решает отдельную подзадачу без инструментов и возвращает краткий ответ (по умолчанию OmniRoute Free).","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"model":{"type":"string","description":"local-free | local-coding-free | local-router | qwen4-local | builtin"}},"required":["prompt"]}}},
-        {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (только если разрешено политикой).","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+        {"type":"function","function":{"name":"shell_run","description":"Выполнить команду в workspace (только если разрешено политикой). timeout_sec 5–600, по умолчанию 30 с.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout_sec":{"type":"integer"}},"required":["command"]}}},
         {"type":"function","function":{"name":"fetch_url","description":"Загрузить http/https URL (текст до 12000 символов).","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
         {"type":"function","function":{"name":"web_search","description":"Веб-поиск через DuckDuckGo HTML (текст результатов до 5000 символов).","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
         {"type":"function","function":{"name":"mkdir","description":"Создать папку на рабочем столе.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
@@ -2322,8 +2349,8 @@ fn run_localrouter_tool_loop_with(
     prompt: &str,
     history: &[Value],
 ) -> Result<(String, Vec<String>), String> {
-    const MAX_ROUNDS: usize = 12;
-    const MAX_TIME_SECS: u64 = 180;
+    const MAX_ROUNDS: usize = 16;
+    const MAX_TIME_SECS: u64 = 300;
     let tools = ai_tool_schemas();
     let mut messages = context(history, prompt);
     let mut facts: Vec<String> = Vec::new();
@@ -2336,10 +2363,10 @@ fn run_localrouter_tool_loop_with(
         }
         if started.elapsed().as_secs() > MAX_TIME_SECS {
             emit_progress("Остановлено по таймауту.");
-            return Ok(("Остановлено по таймауту 180 секунд.".to_string(), facts));
+            return Ok(("Остановлено по таймауту 300 секунд.".to_string(), facts));
         }
         emit_progress(&format!("Раунд {}: запрос к модели…", round + 1));
-        trim_loop_messages(&mut messages, 26_000);
+        trim_loop_messages(&mut messages, LOOP_CHAR_BUDGET);
         let msg = router_chat_with_fallback(base, key, preferred, &messages, Some(&tools))?;
         let content = msg["content"].as_str().unwrap_or("").trim().to_string();
         let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
@@ -2448,7 +2475,7 @@ fn run_localrouter_tool_loop_with(
             return Ok(("Остановлено защитой от циклов инструментов.".to_string(), facts));
         }
         if round + 1 == MAX_ROUNDS {
-            let tail = if content.is_empty() { "Достигнут лимит 12 шагов инструментов.".to_string() } else { content };
+            let tail = if content.is_empty() { "Достигнут лимит 16 шагов инструментов.".to_string() } else { content };
             return Ok((tail, facts));
         }
     }
@@ -2470,16 +2497,43 @@ fn call_external(
     }
 }
 
-/// ContextManager for local 32–64K models: cap each turn, keep the newest
-/// history that fits the char budget, and compress dropped turns into a short
-/// deterministic summary instead of silently losing earlier context.
-fn context(history: &[Value], prompt: &str) -> Vec<Value> {
-    const HISTORY_CHAR_BUDGET: usize = 22_000;
-    const TURN_CHAR_CAP: usize = 2_600;
-    const PROMPT_CHAR_CAP: usize = 24_000;
+/// ContextManager: budgets sized for local models with a 128K context window
+/// (Qwen4-35B-A3B via PolyStrata reports max_context=131072 tokens). Each turn
+/// is capped and the oldest history that does not fit is compressed into a
+/// short deterministic summary instead of being silently dropped.
+const HISTORY_CHAR_BUDGET: usize = 100_000;
+const TURN_CHAR_CAP: usize = 8_000;
+const PROMPT_CHAR_CAP: usize = 64_000;
+const LOOP_CHAR_BUDGET: usize = 150_000;
+const WORKSPACE_INSTRUCTIONS_CAP: usize = 4_000;
 
+fn workspace_system_prompt() -> String {
+    let mut text = SYSTEM_PROMPT.trim().to_string();
+    if let Ok(ws) = workspace_dir() {
+        text.push_str(&format!(
+            "\n\nРабочая папка (workspace): {}. Все относительные пути fs_* и shell_run считаются от неё; это реальный проект, работай в нём напрямую и проверяй результат.",
+            ws.display()
+        ));
+        for name in ["UNCANNY_AGENTS.md", "AGENTS.md", ".uncanny-instructions.md"] {
+            if let Ok(raw) = fs::read_to_string(ws.join(name)) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    text.push_str(&format!(
+                        "\n\nИнструкции проекта ({}):\n{}",
+                        name,
+                        trimmed.chars().take(WORKSPACE_INSTRUCTIONS_CAP).collect::<String>()
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    text
+}
+
+fn context(history: &[Value], prompt: &str) -> Vec<Value> {
     let mut turns: Vec<(String, String)> = Vec::new();
-    for turn in &history[history.len().saturating_sub(24)..] {
+    for turn in &history[history.len().saturating_sub(48)..] {
         if let (Some(role @ ("user" | "assistant")), Some(text)) =
             (turn["role"].as_str(), turn["text"].as_str())
         {
@@ -2505,7 +2559,7 @@ fn context(history: &[Value], prompt: &str) -> Vec<Value> {
     }
     kept_rev.reverse();
 
-    let mut messages = vec![json!({"role":"system", "content":SYSTEM_PROMPT.trim()})];
+    let mut messages = vec![json!({"role":"system", "content": workspace_system_prompt()})];
     if cut > 0 {
         let mut lines: Vec<String> = Vec::new();
         for (role, text) in turns[..cut].iter().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
@@ -2972,11 +3026,12 @@ mod tests {
     fn context_manager_compacts_history_into_summary_under_budget() {
         let mut hist = Vec::new();
         for i in 0..20 {
-            hist.push(json!({"role":"user","text":format!("вопрос {} {}", i, "а".repeat(2400))}));
-            hist.push(json!({"role":"assistant","text":format!("ответ {} {}", i, "б".repeat(2400))}));
+            hist.push(json!({"role":"user","text":format!("вопрос {} {}", i, "а".repeat(6000))}));
+            hist.push(json!({"role":"assistant","text":format!("ответ {} {}", i, "б".repeat(6000))}));
         }
         let msgs = context(&hist, "текущий запрос");
         assert_eq!(msgs[0]["role"], "system");
+        assert!(msgs[0]["content"].as_str().unwrap().contains("Рабочая папка (workspace)"));
         assert_eq!(msgs[1]["role"], "system");
         assert!(msgs[1]["content"].as_str().unwrap().contains("Краткая сводка более ранних реплик"));
         assert_eq!(msgs.last().unwrap()["content"], "текущий запрос");
@@ -2984,7 +3039,7 @@ mod tests {
             .iter()
             .map(|m| m["content"].as_str().unwrap_or("").chars().count() + 8)
             .sum();
-        assert!(history_chars <= 22_000, "history chars: {}", history_chars);
+        assert!(history_chars <= HISTORY_CHAR_BUDGET, "history chars: {}", history_chars);
         // Small histories must not get a summary turn.
         let small = context(&[json!({"role":"user","text":"раз"}), json!({"role":"assistant","text":"два"})], "три");
         assert_eq!(small.len(), 4);
@@ -3073,7 +3128,7 @@ mod tests {
     fn mcp_client_lists_and_calls_allowed_tool_via_stdio() {
         let ws = workspace_dir().unwrap();
         let cfg = ws.join(".uncanny-mcp.json");
-        let script = ws.join(".mcp-test-server.js");
+        let script = ws.join(".mcp-test-server.cjs");
         let backup = fs::read_to_string(&cfg).ok();
         let js = r#"
 const readline=require('readline');

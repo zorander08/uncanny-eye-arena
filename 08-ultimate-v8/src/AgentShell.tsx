@@ -762,7 +762,11 @@ export function AgentShell() {
           const result = await invoke('run_agent_prompt', {
             prompt: backendInput,
             sessionId: sid,
-            history: (model.startsWith('local-') || model.startsWith('qwen4')) ? messages.slice(-16).map(({role,text}) => ({role,text:text.slice(0,6000)})) : [],
+            history: (model.startsWith('local-') || model.startsWith('qwen4'))
+              ? messages
+                  .slice(model.startsWith('qwen4') ? -48 : -24)
+                  .map(({ role, text }) => ({ role, text: text.slice(0, model.startsWith('qwen4') ? 16000 : 8000) }))
+              : [],
             model,
           });
           if (typeof result === 'string') reply = result;
