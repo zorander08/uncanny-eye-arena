@@ -2059,6 +2059,7 @@ fn router_chat_message(
         body["tools"] = t.clone();
         body["tool_choice"] = json!("auto");
     }
+    apply_qwen4_body_defaults(&mut body, model);
     let resp = post_json(&url, &[("Authorization", &format!("Bearer {}", key))], &body)?;
     let msg = resp["choices"][0]["message"].clone();
     if !msg.is_object() {
@@ -2073,6 +2074,27 @@ fn router_chat_message(
         return Ok(m);
     }
     Ok(msg)
+}
+
+/// Qwen4 on PolyStrata defaults to high reasoning and returns previous thinking
+/// blocks, which is expensive for a 32–64K agent loop. Keep thinking out of the
+/// next request and let the user pick reasoning effort via env.
+fn apply_qwen4_body_defaults(body: &mut Value, model: &str) {
+    let m = model.to_lowercase();
+    if !(m.contains("qwen4") || m.contains("polystrata")) {
+        return;
+    }
+    let effort = env_first(&["UNCANNY_QWEN_REASONING"])
+        .unwrap_or_else(|| "low".to_string())
+        .trim()
+        .to_lowercase();
+    let effort = match effort.as_str() {
+        "xhigh" | "high" | "low" | "off" => effort,
+        "medium" => "high".to_string(),
+        _ => "low".to_string(),
+    };
+    body["reasoning_effort"] = json!(effort);
+    body["chat_template_kwargs"] = json!({"preserve_thinking": false});
 }
 
 fn router_chat_with_fallback(
@@ -3135,5 +3157,20 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         let first_tool = msgs.iter().position(|m| m["role"] == "tool").unwrap();
         assert_eq!(msgs[first_tool - 1]["role"], "assistant");
         assert!(msgs[first_tool - 1]["tool_calls"].is_array());
+    }
+
+    #[test]
+    fn qwen4_body_defaults_limit_thinking_but_leave_other_models() {
+        let mut qwen = json!({"model":"qwen4","messages":[],"max_tokens":1536});
+        apply_qwen4_body_defaults(&mut qwen, "qwen4");
+        assert_eq!(qwen["chat_template_kwargs"]["preserve_thinking"], false);
+        assert_eq!(qwen["reasoning_effort"], "low");
+        let mut other = json!({"model":"auto/best-fast"});
+        apply_qwen4_body_defaults(&mut other, "auto/best-fast");
+        assert!(other.get("reasoning_effort").is_none());
+        assert!(other.get("chat_template_kwargs").is_none());
+        let mut poly = json!({"model":"qwen4"});
+        apply_qwen4_body_defaults(&mut poly, "polystrata-qwen4");
+        assert_eq!(poly["chat_template_kwargs"]["preserve_thinking"], false);
     }
 }

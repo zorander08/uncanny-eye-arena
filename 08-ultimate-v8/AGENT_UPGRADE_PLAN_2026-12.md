@@ -461,3 +461,5 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 
 Дополнение цикла 03:40–03:55: в панели прогресса показываются результаты инструментов (`Готово:` / `Ошибка:` + превью до 140 символов, коммит `34e156e`); в нативном tools-цикле перед каждым раундом история сокращается до 26 000 символов (`trim_loop_messages`) — удаляются самые старые пары assistant/tool, системный промпт и последние шаги неприкосновенны, без «осиротевших» tool-сообщений. Тест `trim_loop_messages_keeps_system_and_recent_steps`.
 
+Дополнение 04:10: для Qwen4/PolyStrata в запрос добавляются `reasoning_effort` (`UNCANNY_QWEN_REASONING`, default `low`) и `chat_template_kwargs.preserve_thinking=false`, чтобы блоки размышлений не раздували контекст следующих раундов. Тест `qwen4_body_defaults_limit_thinking_but_leave_other_models`, shell-тестов 29.
+
