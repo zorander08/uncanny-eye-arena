@@ -258,6 +258,11 @@ async fn run_agent_prompt(
 }
 
 #[tauri::command]
+fn cancel_agent_prompt() {
+    agent_backend::cancel_current();
+}
+
+#[tauri::command]
 fn get_shell_state(state: State<ShellState>) -> Value {
     json!({
         "click_through": state.click_through.load(Ordering::SeqCst),
@@ -379,7 +384,8 @@ fn main() {
             open_studio,
             toggle_overlay_cmd,
             quit_shell,
-            run_agent_prompt
+            run_agent_prompt,
+            cancel_agent_prompt
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uncanny Eye shell");

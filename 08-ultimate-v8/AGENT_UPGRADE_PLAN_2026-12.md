@@ -392,13 +392,11 @@ Node/Rust harness с локальным mock-сервером, затем с р�
 
 ### P1 — «мозг и память»
 
-- [ ] Skills lazy-loading + 4 новых skill.
-- [ ] `todo_write` + отображение шагов в UI; кнопка Stop реально прерывает
-  цикл в Rust (cancel token).
-- [ ] `apply_patch`, `git_status/diff/commit`, `web_search`.
+- [x] Skills lazy-loading (`load_skill` tool с allowlist, 8 навыков embedded); `apply_patch`, `git_action` (init/status/diff/log/add/commit), `web_search`; 24 теста.
+- [x] `todo_write` + кнопка Stop реально прерывает цикл в Rust (атомарный cancel-флаг между шагами, команда `cancel_agent_prompt`); 24 теста. Отображение шагов в UI — P2.
 - [ ] Memory: sessions JSON/SQLite, экспорт, восстановление после рестарта.
 - [ ] Permissions UI: подтверждение опасных shell/удаления/записи; аудит лог.
-- [ ] QinQ4/PolyStrata профиль модели + health-check + выбор модели в UI.
+- [x] Qwen4/PolyStrata профиль модели (`qwen4-local`, `UNCANNY_POLYSTRATA_URL` по умолчанию `http://127.0.0.1:8000/v1`, `UNCANNY_POLYSTRATA_MODEL` по умолчанию `qwen4`, ключ опционален) + выбор в UI; health-check — P2.
 
 ### P2 — «суперспособности»
 

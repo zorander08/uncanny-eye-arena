@@ -62,6 +62,7 @@ const AGENT_MODELS: AgentModel[] = [
   { id: 'local-router', label: 'OmniRoute', hint: 'localhost:20128 · auto/best-fast' },
   { id: 'local-free', label: 'OmniRoute Free', hint: 'auto/best-free · бесплатные модели' },
   { id: 'local-coding-free', label: 'OmniRoute Coding Free', hint: 'auto/coding:free · код' },
+  { id: 'qwen4-local', label: 'Qwen4 · PolyStrata', hint: 'локальный 127.0.0.1:8000 · 32K' },
 ];
 
 type AgentWorkspace = {
@@ -643,7 +644,7 @@ export function AgentShell() {
           const result = await invoke('run_agent_prompt', {
             prompt: backendInput,
             sessionId: sid,
-            history: model.startsWith('local-') ? messages.slice(-16).map(({role,text}) => ({role,text:text.slice(0,6000)})) : [],
+            history: (model.startsWith('local-') || model.startsWith('qwen4')) ? messages.slice(-16).map(({role,text}) => ({role,text:text.slice(0,6000)})) : [],
             model,
           });
           if (typeof result === 'string') reply = result;
@@ -726,6 +727,8 @@ export function AgentShell() {
 
   const stopGeneration = useCallback(() => {
     if (!busyRef.current) return;
+    const t = (window as any).__TAURI__;
+    try { void Promise.resolve(t?.core?.invoke?.('cancel_agent_prompt')).catch(() => {}); } catch { /* ignore */ }
     runTokenRef.current += 1;
     busyRef.current = false;
     setBusy(false);
