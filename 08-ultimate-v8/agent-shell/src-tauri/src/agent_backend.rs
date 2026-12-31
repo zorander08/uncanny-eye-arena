@@ -850,9 +850,7 @@ fn split_scheme_host(url: &str) -> Result<(String, String, u16, String), String>
     Ok((scheme.to_string(), host, port, host_port))
 }
 
-fn validate_fetch_url(url: &str) -> Result<String, String> {
-    let trimmed = url.trim();
-    let (scheme, host, port, host_port) = split_scheme_host(trimmed)?;
+fn resolve_public_ip(host: &str, port: u16) -> Result<IpAddr, String> {
     let host_l = host.to_lowercase();
     if host_l == "localhost"
         || host_l.ends_with(".localhost")
@@ -862,26 +860,31 @@ fn validate_fetch_url(url: &str) -> Result<String, String> {
     {
         return Err("fetch_url: доступ к локальным и служебным адресам запрещён".to_string());
     }
-    let literal_ip: Option<IpAddr> = host_l.parse::<IpAddr>().ok();
-    if let Some(ip) = literal_ip {
+    if let Ok(ip) = host_l.parse::<IpAddr>() {
         if is_forbidden_ip(ip) {
             return Err("fetch_url: доступ к локальным и частным адресам запрещён".to_string());
         }
-    } else {
-        let addrs: Vec<_> = (host_l.as_str(), port)
-            .to_socket_addrs()
-            .map_err(|e| format!("fetch_url: не удалось разрешить хост {}: {}", host_l, e))?
-            .collect();
-        if addrs.is_empty() {
-            return Err("fetch_url: хост не имеет адресов".to_string());
-        }
-        for addr in addrs {
-            if is_forbidden_ip(addr.ip()) {
-                return Err("fetch_url: хост разрешается в локальный или частный адрес — запрещено".to_string());
-            }
+        return Ok(ip);
+    }
+    let addrs: Vec<_> = (host_l.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("fetch_url: не удалось разрешить хост {}: {}", host_l, e))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("fetch_url: хост не имеет адресов".to_string());
+    }
+    for addr in &addrs {
+        if is_forbidden_ip(addr.ip()) {
+            return Err("fetch_url: хост разрешается в локальный или частный адрес — запрещено".to_string());
         }
     }
-    let _ = (scheme, host_port);
+    Ok(addrs[0].ip())
+}
+
+fn validate_fetch_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    let (_scheme, host, port, _host_port) = split_scheme_host(trimmed)?;
+    resolve_public_ip(&host, port)?;
     Ok(trimmed.to_string())
 }
 
@@ -916,7 +919,8 @@ fn resolve_redirect(base: &str, location: &str) -> Result<String, String> {
 fn fetch_url_guarded(url: &str) -> Result<String, String> {
     let mut current = validate_fetch_url(url)?;
     for _hop in 0..4 {
-        validate_fetch_url(&current)?;
+        let (_scheme, host, port, _host_port) = split_scheme_host(&current)?;
+        let pinned_ip = resolve_public_ip(&host, port)?;
         let seq = ARTIFACT_SEQ.fetch_add(1, Ordering::SeqCst);
         let tmp = std::env::temp_dir();
         let body_path = tmp.join(format!("uncanny-fetch-{}-{}.body", std::process::id(), seq));
@@ -940,6 +944,13 @@ fn fetch_url_guarded(url: &str) -> Result<String, String> {
             "%{http_code}",
             &current,
         ]);
+        let resolve_arg = if pinned_ip.is_ipv6() {
+            format!("{}:{}:[{}]", host, port, pinned_ip)
+        } else {
+            format!("{}:{}:{}", host, port, pinned_ip)
+        };
+        cmd.arg("--resolve").arg(resolve_arg);
+        cmd.arg("--noproxy").arg("*");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1484,16 +1495,48 @@ fn shell_kill(id: &str) -> Result<String, String> {
     Ok(format!("Фоновая команда {} остановлена.", id))
 }
 
+fn redact_secrets(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        let rest = &input[i..];
+        let bytes = input.as_bytes();
+        if rest.len() >= 7 && bytes.get(i..i + 7).map(|b| b.eq_ignore_ascii_case(b"bearer ")).unwrap_or(false) {
+            out.push_str("Bearer ***");
+            i += 7;
+            while i < input.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'"' | b'\'' | b',' | b'}') {
+                i += 1;
+            }
+            continue;
+        }
+        let prefixes = ["sk-", "ghp_", "gho_", "xoxb-", "xoxp-", "AKIA"];
+        if let Some(p) = prefixes.iter().find(|p| rest.starts_with(**p)) {
+            out.push_str(p);
+            out.push_str("***");
+            i += p.len();
+            while i < input.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_')) {
+                i += 1;
+            }
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn audit_tool_call(name: &str, value: &Value, outcome: &Result<String, String>) {
     if let Ok(dir) = workspace_dir() {
         let _ = fs::create_dir_all(&dir);
         let path = dir.join(".uncanny-audit.jsonl");
-        let args: String = value
+        let raw: String = value
             .to_string()
             .chars()
             .filter(|c| !c.is_control())
-            .take(400)
+            .take(2000)
             .collect();
+        let args: String = redact_secrets(&raw).chars().take(400).collect();
         let line = json!({
             "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
             "tool": name,
@@ -4080,6 +4123,17 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         assert!(!is_transient_router_error("HTTP 400"));
         assert!(!is_transient_router_error("Истекло время ожидания ответа"));
         assert!(!is_transient_router_error("не задан UNCANNY_LOCAL_API_KEY"));
+    }
+
+    #[test]
+    fn secrets_are_redacted_from_audit_args() {
+        let s = super::redact_secrets(r#"{"cmd":"curl -H \"Authorization: Bearer abc.def.ghi\" https://x","key":"sk-642c8b1885e22245-be61a7-13207fd2","gh":"ghp_1234567890abcdef"}"#);
+        assert!(!s.contains("abc.def.ghi"));
+        assert!(!s.contains("642c8b1885e22245"));
+        assert!(!s.contains("ghp_1234567890abcdef"));
+        assert!(s.contains("Bearer ***"));
+        assert!(s.contains("sk-***"));
+        assert!(s.contains("ghp_***"));
     }
 
     #[test]
