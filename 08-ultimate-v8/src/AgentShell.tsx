@@ -227,9 +227,29 @@ function CopyAnswerButton({ text }: { text: string }) {
       aria-label={copied ? 'Ответ скопирован' : 'Скопировать ответ'}
       title={copied ? 'Скопировано' : 'Скопировать ответ'}
       onClick={() => {
+        const fallback = () => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '-1000px';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            if (ok) setCopied(true);
+          } catch {
+            /* clipboard unavailable */
+          }
+        };
         const clipboard = navigator.clipboard;
-        if (!clipboard?.writeText) return;
-        void clipboard.writeText(text).then(() => setCopied(true)).catch(() => {});
+        if (clipboard?.writeText) {
+          void clipboard.writeText(text).then(() => setCopied(true)).catch(fallback);
+        } else {
+          fallback();
+        }
       }}
     >
       {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -240,7 +260,7 @@ function CopyAnswerButton({ text }: { text: string }) {
 
 function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
-  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
   let last = 0;
   let index = 0;
   let match: RegExpExecArray | null;
@@ -249,12 +269,23 @@ function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
     const token = match[0];
     if (token.startsWith('**')) {
       out.push(<strong key={`${keyPrefix}-b${index++}`}>{token.slice(2, -2)}</strong>);
-    } else {
+    } else if (token.startsWith('`')) {
       out.push(
         <code key={`${keyPrefix}-c${index++}`} className="agent-inline-code">
           {token.slice(1, -1)}
         </code>,
       );
+    } else if (token.startsWith('[')) {
+      const sep = token.indexOf('](');
+      const label = token.slice(1, sep);
+      const href = token.slice(sep + 2, -1);
+      out.push(
+        <a key={`${keyPrefix}-a${index++}`} href={href} target="_blank" rel="noopener noreferrer">
+          {label}
+        </a>,
+      );
+    } else {
+      out.push(<em key={`${keyPrefix}-i${index++}`}>{token.slice(1, -1)}</em>);
     }
     last = re.lastIndex;
   }
@@ -263,14 +294,71 @@ function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
 }
 
 function renderMarkdown(text: string): ReactNode {
-  return text.split('\n').map((line, i) => {
+  const lines = text.split('\n');
+  const out: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    // Fenced code block (```...```)
+    const fence = /^\s*```(\S*)\s*$/.exec(line);
+    if (fence) {
+      const lang = fence[1] || '';
+      const code: string[] = [];
+      i++;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+        code.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      out.push(
+        <pre key={`f${key++}`} className="agent-code-block" data-lang={lang || undefined}>
+          <code>{code.join('\n')}</code>
+        </pre>,
+      );
+      continue;
+    }
+    if (!line.trim()) {
+      out.push(<p key={`e${key++}`}>{'\u00a0'}</p>);
+      i++;
+      continue;
+    }
+    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      const Tag = (level === 1 ? 'h3' : level === 2 ? 'h4' : 'h5') as 'h3' | 'h4' | 'h5';
+      out.push(
+        <Tag key={`h${key++}`} className={`agent-md-heading agent-md-h${level}`}>
+          {inlineMarkdown(heading[2], `h${key}`)}
+        </Tag>,
+      );
+      i++;
+      continue;
+    }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+      out.push(<hr key={`r${key++}`} />);
+      i++;
+      continue;
+    }
+    const quote = /^\s*>\s?(.*)$/.exec(line);
+    if (quote) {
+      out.push(
+        <blockquote key={`q${key++}`} className="agent-md-quote">
+          {inlineMarkdown(quote[1], `q${key}`)}
+        </blockquote>,
+      );
+      i++;
+      continue;
+    }
     const listLine = /^\s*(?:\d+[.)]|[-*•])\s+/.test(line);
-    return (
-      <p key={i} className={listLine ? 'agent-list-line' : undefined}>
-        {line ? inlineMarkdown(line, `l${i}`) : '\u00a0'}
-      </p>
+    out.push(
+      <p key={`p${key++}`} className={listLine ? 'agent-list-line' : undefined}>
+        {inlineMarkdown(line, `l${key}`)}
+      </p>,
     );
-  });
+    i++;
+  }
+  return out;
 }
 
 export function AgentShell() {

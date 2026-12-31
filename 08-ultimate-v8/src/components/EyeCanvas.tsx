@@ -212,7 +212,9 @@ export const EyeCanvas = forwardRef<EyeCanvasHandle, EyeCanvasProps>(function Ey
       // enough native pixels. Avoid allocating two 1600² buffers on 1x screens.
       const direct = fit && !overlay && controller.getConfig().renderMode !== 'pixel' && w >= 560;
       const zoomBoost = fitRef.current ? Math.max(1, Math.min(1.6, controller.getConfig().zoom)) : 1;
-      const dpr = Math.min(3, Math.max(2, (window.devicePixelRatio || 1) * zoomBoost));
+      // Respect the real display density (1x–2x) instead of forcing a 2x buffer:
+      // on 1x monitors this cuts per-frame pixel work by ~4x while staying crisp.
+      const dpr = Math.min(2, Math.max(1, (window.devicePixelRatio || 1) * zoomBoost));
       if (
         paused &&
         canvas.width === Math.round(w * dpr) &&

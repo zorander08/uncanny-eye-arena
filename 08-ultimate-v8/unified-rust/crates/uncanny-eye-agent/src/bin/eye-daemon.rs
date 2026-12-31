@@ -17,25 +17,62 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn cors() -> &'static str {
-    "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\n"
+/// Only local application origins may call the daemon from a browser.
+/// Requests without an Origin header (curl, native shells, tests) are allowed.
+fn origin_allowed(origin: &str) -> bool {
+    let o = origin.trim();
+    if o.is_empty() {
+        return true;
+    }
+    matches!(
+        o,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) || o == "http://localhost:5173"
+        || o == "http://127.0.0.1:5173"
+        || (o.starts_with("http://localhost:") && o.len() <= 32)
+        || (o.starts_with("http://127.0.0.1:") && o.len() <= 36)
 }
 
-fn respond(mut stream: TcpStream, status: u16, content_type: &str, body: &str) {
-    let reason = match status { 200 => "OK", 204 => "No Content", 400 => "Bad Request", 404 => "Not Found", _ => "Error" };
-    let head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n", body.len(), cors());
+fn cors_for(origin: &str) -> String {
+    if origin.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
+            origin.trim()
+        )
+    }
+}
+
+fn respond(mut stream: TcpStream, origin: &str, status: u16, content_type: &str, body: &str) {
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+        body.len(),
+        cors_for(origin)
+    );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
     let _ = stream.flush();
 }
 
-fn json_response(stream: TcpStream, status: u16, value: &Value) {
-    respond(stream, status, "application/json; charset=utf-8", &value.to_string());
+fn json_response(stream: TcpStream, origin: &str, status: u16, value: &Value) {
+    respond(stream, origin, status, "application/json; charset=utf-8", &value.to_string());
 }
 
-fn serve_sse(mut stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
+fn serve_sse(mut stream: TcpStream, origin: &str, hub: Arc<Mutex<AgentHub>>) {
     let rx = { hub.lock().unwrap().subscribe() };
-    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n{}\r\n", cors());
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n{}\r\n",
+        cors_for(origin)
+    );
     if stream.write_all(head.as_bytes()).is_err() { return; }
     let _ = stream.write_all(b": connected\n\n");
     let _ = stream.flush();
@@ -70,6 +107,7 @@ fn handle_client(stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
     let target = parts.next().unwrap_or("/").to_string();
     let path = target.split('?').next().unwrap_or("/").to_string();
     let mut content_len: usize = 0;
+    let mut origin = String::new();
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).unwrap_or(0) == 0 { break; }
@@ -78,21 +116,28 @@ fn handle_client(stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
                 content_len = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin = v.trim().to_string();
             }
         }
     }
+    // Reject cross-origin browser requests from unknown sites (CSRF / DNS rebinding).
+    if !origin_allowed(&origin) {
+        json_response(stream, "", 403, &json!({"ok": false, "error": "origin not allowed"}));
+        return;
+    }
     if method == "OPTIONS" {
-        respond(stream, 204, "text/plain; charset=utf-8", "");
+        respond(stream, &origin, 204, "text/plain; charset=utf-8", "");
         return;
     }
     let mut body = vec![0u8; content_len.min(4 * 1024 * 1024)];
     if content_len > 0 && reader.read_exact(&mut body).is_err() {
-        json_response(stream, 400, &json!({"ok": false, "error": "failed to read body"}));
+        json_response(stream, &origin, 400, &json!({"ok": false, "error": "failed to read body"}));
         return;
     }
 
     if method == "GET" && (path == "/events" || path == "/stream") {
-        serve_sse(stream, hub);
+        serve_sse(stream, &origin, hub);
         return;
     }
     if method == "GET" {
@@ -101,9 +146,9 @@ fn handle_client(stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
             "/state" | "/status" => hub.lock().unwrap().state_json(),
             "/manifest" | "/tools" => hub.lock().unwrap().manifest(),
             "/" => json!({"ok": true, "service": "uncanny-eye-agent", "endpoints": ["/health","/state","/manifest","/events","POST /command","POST /sequence","POST /interrupt"]}),
-            _ => { json_response(stream, 404, &json!({"ok": false, "error": "not found"})); return; }
+            _ => { json_response(stream, &origin, 404, &json!({"ok": false, "error": "not found"})); return; }
         };
-        json_response(stream, 200, &value);
+        json_response(stream, &origin, 200, &value);
         return;
     }
     if method == "POST" {
@@ -115,7 +160,7 @@ fn handle_client(stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
         let mut value = match parsed {
             Ok(v) => v,
             Err(e) => {
-                json_response(stream, 400, &json!({"ok": false, "error": format!("invalid JSON: {e}")}));
+                json_response(stream, &origin, 400, &json!({"ok": false, "error": format!("invalid JSON: {e}")}));
                 return;
             }
         };
@@ -141,17 +186,17 @@ fn handle_client(stream: TcpStream, hub: Arc<Mutex<AgentHub>>) {
                     if let Some(obj) = value.as_object_mut() { obj.insert("cmd".into(), Value::String("reset".into())); }
                 }
             }
-            _ => { json_response(stream, 404, &json!({"ok": false, "error": "not found"})); return; }
+            _ => { json_response(stream, &origin, 404, &json!({"ok": false, "error": "not found"})); return; }
         }
         let outcome = hub.lock().unwrap().apply_command(value);
         if outcome.ok {
-            json_response(stream, 200, &json!({"ok": true, "result": outcome.result}));
+            json_response(stream, &origin, 200, &json!({"ok": true, "result": outcome.result}));
         } else {
-            json_response(stream, 400, &json!({"ok": false, "error": outcome.error, "result": outcome.result}));
+            json_response(stream, &origin, 400, &json!({"ok": false, "error": outcome.error, "result": outcome.result}));
         }
         return;
     }
-    respond(stream, 404, "text/plain; charset=utf-8", "not found");
+    respond(stream, &origin, 404, "text/plain; charset=utf-8", "not found");
 }
 
 fn main() {

@@ -9,7 +9,8 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
@@ -99,7 +100,8 @@ fn permission_sink_installed() -> bool {
 
 fn tool_needs_permission(name: &str, value: &Value) -> bool {
     match name {
-        "fs_delete" | "shell_run" | "shell_start" => true,
+        "fs_delete" | "shell_run" | "shell_start" | "mcp_call" | "schedule_task"
+        | "fetch_url" | "web_search" => true,
         "git_action" => matches!(
             value["action"].as_str().unwrap_or("").trim().to_lowercase().as_str(),
             "commit" | "add" | "init"
@@ -112,6 +114,19 @@ fn permission_detail(name: &str, value: &Value) -> String {
     let detail = match name {
         "shell_run" | "shell_start" => value["command"].as_str().unwrap_or("").to_string(),
         "fs_delete" => value["path"].as_str().unwrap_or("").to_string(),
+        "mcp_call" => format!(
+            "{}/{} {}",
+            value["server"].as_str().unwrap_or(""),
+            value["tool"].as_str().unwrap_or(""),
+            value.get("arguments").cloned().unwrap_or_else(|| json!({}))
+        ),
+        "schedule_task" => format!(
+            "через {} мин: {}",
+            value["in_minutes"].as_f64().unwrap_or(1.0),
+            value["prompt"].as_str().unwrap_or("")
+        ),
+        "fetch_url" => value["url"].as_str().unwrap_or("").to_string(),
+        "web_search" => value["query"].as_str().unwrap_or("").to_string(),
         "git_action" => {
             let action = value["action"].as_str().unwrap_or("");
             let msg = value["message"].as_str().unwrap_or("");
@@ -185,35 +200,10 @@ pub fn run(prompt: &str, session_id: Option<&str>, model: Option<&str>, history:
     }
 
     emit_progress("Принял запрос…");
-    // Explicit desktop commands are executed for real in Rust and never handed
-    // to the model to merely pretend about. This also works offline and supports
-    // compound tasks (e.g. create a folder and put a landing page inside it).
-    if let Some(tools) = infer_tools_from_prompt(clean) {
-        let mut facts: Vec<String> = Vec::new();
-        for tool in &tools {
-            match execute_tool_value(tool) {
-                Ok(msg) => facts.push(msg),
-                Err(e) => facts.push(format!("Не удалось выполнить действие: {}", e)),
-            }
-        }
-        let intro = if tools.iter().any(|t| t["name"] == "list_desktop") {
-            "Смотрю рабочий стол:"
-        } else {
-            "Выполняю на рабочем столе:"
-        };
-        let output = format!("{}\n\n{}", intro, facts.join("\n"));
-        let em = requested_emotion(clean).unwrap_or("focus");
-        emit_progress("Готово.");
-        return Ok(json!({
-            "output": output,
-            "engine": "uncanny-desktop-tool",
-            "session_id": session_id.unwrap_or("current"),
-            "standalone": true,
-            "emotion": em,
-            "intensity": 0.86
-        }));
-    }
-
+    // Security: prompts are never turned into tool calls by keyword heuristics.
+    // Every action must come from an explicit structured tool call or an
+    // explicit <tool>{...}</tool> directive from a trusted model, and every
+    // mutating action goes through the permission gate below.
     let provider = provider_of(model);
     let mut note: Option<String> = None;
 
@@ -725,10 +715,290 @@ fn workspace_dir() -> Result<PathBuf, String> {
     Ok(base)
 }
 
+/// Application-owned directory for security-sensitive state (MCP registry,
+/// schedules). It is deliberately outside the agent workspace so that the
+/// model can never rewrite it with fs_write / apply_patch.
+fn app_data_dir() -> Result<PathBuf, String> {
+    let base = if let Some(custom) = std::env::var_os("UNCANNY_APP_DATA") {
+        PathBuf::from(custom)
+    } else if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        PathBuf::from(local).join("UncannyEye")
+    } else if let Some(roaming) = std::env::var_os("APPDATA") {
+        PathBuf::from(roaming).join("UncannyEye")
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home).join(".uncanny-eye")
+    } else {
+        return Err("не найден каталог данных приложения".to_string());
+    };
+    if !base.is_dir() {
+        fs::create_dir_all(&base).map_err(|e| format!("не удалось создать каталог данных: {}", e))?;
+    }
+    Ok(base)
+}
+
+fn mcp_config_path() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("mcp.json"))
+}
+
+fn schedule_path() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("schedules.json"))
+}
+
 fn full_access_enabled() -> bool {
     std::env::var("UNCANNY_FULL_ACCESS")
         .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false)
+}
+
+// --- Network guard (SSRF protection for fetch_url) -------------------------
+
+fn is_forbidden_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 0
+                || o[0] == 10
+                || o[0] == 127
+                || (o[0] == 100 && (o[1] & 0xC0) == 64)
+                || (o[0] == 169 && o[1] == 254)
+                || (o[0] == 172 && (o[1] & 0xF0) == 16)
+                || (o[0] == 192 && o[1] == 168)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] & 0xFE) == 18)
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+                || o[0] >= 224
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_forbidden_ip(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xFE00) == 0xFC00
+                || (s[0] & 0xFFC0) == 0xFE80
+                || (s[0] == 0x2001 && s[1] == 0x0DB8)
+        }
+    }
+}
+
+fn split_scheme_host(url: &str) -> Result<(String, String, u16, String), String> {
+    let trimmed = url.trim();
+    if trimmed.len() > 2048 {
+        return Err("URL слишком длинный".to_string());
+    }
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return Err("fetch_url принимает только http/https URL".to_string());
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return Err("URL без хоста".to_string());
+    }
+    if authority.contains('@') {
+        return Err("URL с логином/паролем запрещён".to_string());
+    }
+    let (host_raw, port, port_explicit) = if authority.starts_with('[') {
+        let end = authority.find(']').ok_or_else(|| "некорректный IPv6-адрес в URL".to_string())?;
+        let host = &authority[1..end];
+        let tail = &authority[end + 1..];
+        let (port, explicit) = if let Some(p) = tail.strip_prefix(':') {
+            (p.parse::<u16>().map_err(|_| "некорректный порт в URL".to_string())?, true)
+        } else if tail.is_empty() {
+            (0u16, false)
+        } else {
+            return Err("некорректный URL".to_string());
+        };
+        (host.to_string(), port, explicit)
+    } else {
+        let mut iter = authority.rsplitn(2, ':');
+        let first = iter.next().unwrap_or("");
+        let second = iter.next();
+        match second {
+            Some(host) => {
+                let port = first.parse::<u16>().map_err(|_| "некорректный порт в URL".to_string())?;
+                (host.to_string(), port, true)
+            }
+            None => (first.to_string(), 0u16, false),
+        }
+    };
+    let host = host_raw.trim().trim_end_matches('.').to_lowercase();
+    if host.is_empty() {
+        return Err("URL без хоста".to_string());
+    }
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let port = if port_explicit { port } else { default_port };
+    if port == 0 {
+        return Err("некорректный порт в URL".to_string());
+    }
+    let host_port = if authority.starts_with('[') {
+        format!("[{}]:{}", host_raw, port)
+    } else {
+        format!("{}:{}", host, port)
+    };
+    Ok((scheme.to_string(), host, port, host_port))
+}
+
+fn validate_fetch_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    let (scheme, host, port, host_port) = split_scheme_host(trimmed)?;
+    let host_l = host.to_lowercase();
+    if host_l == "localhost"
+        || host_l.ends_with(".localhost")
+        || host_l.ends_with(".local")
+        || host_l.ends_with(".internal")
+        || host_l == "metadata.google.internal"
+    {
+        return Err("fetch_url: доступ к локальным и служебным адресам запрещён".to_string());
+    }
+    let literal_ip: Option<IpAddr> = host_l.parse::<IpAddr>().ok();
+    if let Some(ip) = literal_ip {
+        if is_forbidden_ip(ip) {
+            return Err("fetch_url: доступ к локальным и частным адресам запрещён".to_string());
+        }
+    } else {
+        let addrs: Vec<_> = (host_l.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|e| format!("fetch_url: не удалось разрешить хост {}: {}", host_l, e))?
+            .collect();
+        if addrs.is_empty() {
+            return Err("fetch_url: хост не имеет адресов".to_string());
+        }
+        for addr in addrs {
+            if is_forbidden_ip(addr.ip()) {
+                return Err("fetch_url: хост разрешается в локальный или частный адрес — запрещено".to_string());
+            }
+        }
+    }
+    let _ = (scheme, host_port);
+    Ok(trimmed.to_string())
+}
+
+fn resolve_redirect(base: &str, location: &str) -> Result<String, String> {
+    let loc = location.trim();
+    if loc.is_empty() {
+        return Err("пустой Location при перенаправлении".to_string());
+    }
+    if loc.starts_with("http://") || loc.starts_with("https://") {
+        return Ok(loc.to_string());
+    }
+    let (scheme, host, port, _) = split_scheme_host(base)?;
+    if let Some(rest) = loc.strip_prefix("//") {
+        return Ok(format!("{}://{}", scheme, rest));
+    }
+    let origin = format!("{}://{}", scheme, if (scheme == "https" && port == 443) || (scheme == "http" && port == 80) {
+        host.clone()
+    } else {
+        format!("{}:{}", host, port)
+    });
+    if loc.starts_with('/') {
+        return Ok(format!("{}{}", origin, loc));
+    }
+    let base_no_q = base.split(['?', '#']).next().unwrap_or(base);
+    let dir = match base_no_q.rfind('/') {
+        Some(i) if i > origin.len() => base_no_q[..i + 1].to_string(),
+        _ => format!("{}/", origin),
+    };
+    Ok(format!("{}{}", dir, loc))
+}
+
+fn fetch_url_guarded(url: &str) -> Result<String, String> {
+    let mut current = validate_fetch_url(url)?;
+    for _hop in 0..4 {
+        validate_fetch_url(&current)?;
+        let seq = ARTIFACT_SEQ.fetch_add(1, Ordering::SeqCst);
+        let tmp = std::env::temp_dir();
+        let body_path = tmp.join(format!("uncanny-fetch-{}-{}.body", std::process::id(), seq));
+        let head_path = tmp.join(format!("uncanny-fetch-{}-{}.head", std::process::id(), seq));
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "-sS",
+            "--proto",
+            "=http,https",
+            "--max-time",
+            "20",
+            "--max-filesize",
+            "2000000",
+            "--max-redirs",
+            "0",
+            "-o",
+            &body_path.to_string_lossy(),
+            "-D",
+            &head_path.to_string_lossy(),
+            "-w",
+            "%{http_code}",
+            &current,
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output().map_err(|e| format!("не удалось запустить curl: {}", e))?;
+        let status_text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let headers = fs::read_to_string(&head_path).unwrap_or_default();
+        let body = fs::read(&body_path).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+        let _ = fs::remove_file(&body_path);
+        let _ = fs::remove_file(&head_path);
+        if !out.status.success() && status_text.is_empty() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("ошибка загрузки: {}", err.trim()));
+        }
+        let code: u16 = status_text.parse().unwrap_or(0);
+        if (300..400).contains(&code) {
+            let mut location: Option<String> = None;
+            for line in headers.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("location") {
+                        location = Some(v.trim().to_string());
+                        break;
+                    }
+                }
+            }
+            let Some(loc) = location else {
+                return Err(format!("перенаправление HTTP {} без Location", code));
+            };
+            current = resolve_redirect(&current, &loc)?;
+            continue;
+        }
+        if !(200..300).contains(&code) {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("ошибка загрузки: HTTP {} {}", code, err.trim()));
+        }
+        let truncated: String = body.chars().take(12000).collect();
+        return Ok(format!("URL {}:\n{}", current, truncated));
+    }
+    Err("fetch_url: слишком много перенаправлений".to_string())
+}
+
+fn kill_process_tree(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
+        cmd.creation_flags(0x0800_0000);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let _ = cmd.status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill").args(["-9", &format!("-{}", pid)]).status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn safe_workspace_path(rel: &str) -> Result<PathBuf, String> {
@@ -995,8 +1265,28 @@ fn run_shell_with_dir(command: &str, timeout_override: Option<u64>, cwd: Option<
     let cmd_text = shell_validate(command)?;
     let workspace = shell_dir_for(cwd)?;
     let mut cmd = make_shell_command(&cmd_text, &workspace);
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить команду: {}", e))?;
+    // Drain stdout and stderr concurrently: waiting for the child to exit before
+    // reading its pipes deadlocks as soon as output exceeds the OS pipe buffer.
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stdout_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = out_tx.send(buf);
+    });
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stderr_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = err_tx.send(buf);
+    });
     let started = std::time::Instant::now();
     let timeout_secs = timeout_override
         .unwrap_or_else(|| {
@@ -1007,22 +1297,27 @@ fn run_shell_with_dir(command: &str, timeout_override: Option<u64>, cwd: Option<
         })
         .clamp(5, 600);
     let timeout = std::time::Duration::from_secs(timeout_secs);
-    loop {
+    let exit_status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() > timeout {
-                    let _ = child.kill();
+                    kill_process_tree(&mut child);
                     return Err(format!("команда превысила лимит {} секунд и была остановлена", timeout_secs));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
-            Err(e) => return Err(format!("ошибка ожидания команды: {}", e)),
+            Err(e) => {
+                kill_process_tree(&mut child);
+                return Err(format!("ошибка ожидания команды: {}", e));
+            }
         }
-    }
-    let output = child.wait_with_output().map_err(|e| format!("ошибка чтения вывода: {}", e))?;
-    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-    let err = String::from_utf8_lossy(&output.stderr);
+    };
+    let capture_timeout = std::time::Duration::from_secs(2);
+    let stdout_bytes = out_rx.recv_timeout(capture_timeout).unwrap_or_default();
+    let stderr_bytes = err_rx.recv_timeout(capture_timeout).unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&stdout_bytes).to_string();
+    let err = String::from_utf8_lossy(&stderr_bytes);
     if !err.trim().is_empty() {
         if !text.is_empty() {
             text.push('\n');
@@ -1031,7 +1326,7 @@ fn run_shell_with_dir(command: &str, timeout_override: Option<u64>, cwd: Option<
         text.push_str(err.trim());
     }
     let truncated: String = text.chars().take(12000).collect();
-    let code = output.status.code().unwrap_or(-1);
+    let code = exit_status.code().unwrap_or(-1);
     Ok(format!("Команда (cwd: {}) завершена с кодом {}:\n{}", workspace.display(), code, truncated))
 }
 
@@ -1182,9 +1477,10 @@ fn shell_kill(id: &str) -> Result<String, String> {
         return Err(format!("фоновая команда {} не найдена", id));
     };
     if proc.exit_code.is_none() {
-        let _ = proc.child.kill();
+        kill_process_tree(&mut proc.child);
+    } else {
+        let _ = proc.child.wait();
     }
-    let _ = proc.child.wait();
     Ok(format!("Фоновая команда {} остановлена.", id))
 }
 
@@ -1291,24 +1587,7 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
         }
         "fetch_url" => {
             let url = value["url"].as_str().unwrap_or("").trim();
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err("fetch_url принимает только http/https URL".to_string());
-            }
-            let mut cmd = Command::new("curl");
-            cmd.args(["-sS", "--fail-with-body", "--max-time", "20", "-L", url]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let out = cmd.output().map_err(|e| format!("не удалось запустить curl: {}", e))?;
-            if !out.status.success() {
-                let err = String::from_utf8_lossy(&out.stderr);
-                return Err(format!("ошибка загрузки: {}", err.trim()));
-            }
-            let body = String::from_utf8_lossy(&out.stdout);
-            let truncated: String = body.chars().take(12000).collect();
-            Ok(format!("URL {}:\n{}", url, truncated))
+            fetch_url_guarded(url)
         }
         "web_search" => {
             let query = value["query"].as_str().unwrap_or("").trim();
@@ -1320,7 +1599,7 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
             }
             let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode_component(query));
             let mut cmd = Command::new("curl");
-            cmd.args(["-sS", "--fail-with-body", "--max-time", "20", "-L", "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) UncannyEyeAgent", &url]);
+            cmd.args(["-sS", "--proto", "=https", "--fail-with-body", "--max-time", "20", "--max-redirs", "0", "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) UncannyEyeAgent", &url]);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -1454,7 +1733,10 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
         "mcp_list" => {
             let servers = load_mcp_config()?;
             if servers.is_empty() {
-                return Ok("MCP-серверы не настроены: создайте workspace/.uncanny-mcp.json со списком серверов (name, command, args, env, allow_tools).".to_string());
+                return Ok(format!(
+                    "MCP-серверы не настроены: создайте {} со списком серверов (name, command, args, env, allow_tools).",
+                    mcp_config_path().map(|p| p.display().to_string()).unwrap_or_else(|_| "mcp.json в каталоге данных приложения".to_string())
+                ));
             }
             let mut lines = Vec::new();
             for spec in &servers {
@@ -1569,7 +1851,8 @@ fn execute_tool_inner(name: &str, value: &Value) -> Result<String, String> {
                 "id": id,
                 "due_ms": due,
                 "prompt": prompt,
-                "created_ms": now
+                "created_ms": now,
+                "approved": true
             }));
             save_schedules(&items)?;
             Ok(format!(
@@ -1664,10 +1947,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn schedule_path() -> Result<PathBuf, String> {
-    Ok(workspace_dir()?.join(".uncanny-schedules.json"))
-}
-
 fn load_schedules() -> Vec<Value> {
     let Ok(path) = schedule_path() else { return Vec::new() };
     let Ok(text) = fs::read_to_string(&path) else { return Vec::new() };
@@ -1694,7 +1973,13 @@ pub fn take_due_tasks() -> Vec<Value> {
     let now = now_ms();
     let mut due = Vec::new();
     items.retain(|t| {
-        let is_due = t["due_ms"].as_u64().unwrap_or(u64::MAX) <= now;
+        let approved = t["approved"].as_bool() == Some(true);
+        let due_empty = t["due_ms"].as_u64().unwrap_or(u64::MAX);
+        if !approved {
+            // Unapproved/imported tasks never execute.
+            return false;
+        }
+        let is_due = due_empty <= now;
         if is_due {
             due.push(t.clone());
         }
@@ -1711,13 +1996,27 @@ pub fn take_due_tasks() -> Vec<Value> {
 // workspace config `.uncanny-mcp.json`; every call is guarded by allow_tools.
 // ---------------------------------------------------------------------------
 
+fn mcp_command_is_forbidden(command: &str) -> bool {
+    let name = std::path::Path::new(command.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(
+        name.as_str(),
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "cmd" | "powershell" | "pwsh" | "wsl" | "bash.exe"
+    )
+}
+
 fn load_mcp_config() -> Result<Vec<Value>, String> {
-    let path = workspace_dir()?.join(".uncanny-mcp.json");
+    // MCP registry lives in the app-data directory, not in the agent workspace:
+    // the model must not be able to create or edit server commands on its own.
+    let path = mcp_config_path()?;
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = fs::read_to_string(&path).map_err(|e| format!("не удалось прочитать .uncanny-mcp.json: {}", e))?;
-    let value: Value = serde_json::from_str(&text).map_err(|e| format!("некорректный .uncanny-mcp.json: {}", e))?;
+    let text = fs::read_to_string(&path).map_err(|e| format!("не удалось прочитать mcp.json: {}", e))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("некорректный mcp.json: {}", e))?;
     let raw = if let Some(arr) = value.as_array() {
         arr.clone()
     } else if let Some(arr) = value["servers"].as_array() {
@@ -1735,6 +2034,12 @@ fn load_mcp_config() -> Result<Vec<Value>, String> {
         if name.is_empty() || command.is_empty() {
             continue;
         }
+        if mcp_command_is_forbidden(command) {
+            return Err(format!(
+                "MCP-сервер '{}': запуск через shell-интерпретатор запрещён политикой безопасности",
+                name
+            ));
+        }
         out.push(item);
     }
     Ok(out)
@@ -1751,6 +2056,9 @@ impl McpSession {
         let command = spec["command"].as_str().unwrap_or("").trim();
         if command.is_empty() {
             return Err("MCP: пустая команда сервера".to_string());
+        }
+        if mcp_command_is_forbidden(command) {
+            return Err("MCP: запуск через shell-интерпретатор запрещён".to_string());
         }
         let mut cmd = Command::new(command);
         if let Some(args) = spec["args"].as_array() {
@@ -3113,11 +3421,14 @@ mod tests {
     }
 
     #[test]
-    fn desktop_mkdir_executes_for_real() {
+    fn desktop_tools_execute_only_from_explicit_tool_calls_not_prompt_keywords() {
         let name = format!("uncanny_selftest_{}", std::process::id());
         let prompt = format!("создай папку {} на рабочем столе", name);
-        let out = run(&prompt, Some("s"), Some("builtin"), &[]).unwrap();
-        assert_eq!(out["engine"], "uncanny-desktop-tool");
+        // Prompt heuristics are parsed only as a suggestion; run() never auto-executes them.
+        let inferred = infer_tools_from_prompt(&prompt).unwrap();
+        assert_eq!(inferred[0]["name"], "mkdir");
+        let out = execute_tool_value(&inferred[0]).unwrap();
+        assert!(out.contains("создана") || out.contains("существует"));
         let dir = desktop_dir().unwrap().join(&name);
         assert!(dir.is_dir());
         let _ = fs::remove_dir_all(&dir);
@@ -3140,9 +3451,10 @@ mod tests {
         assert!(html.contains("<!doctype html>"));
         assert!(html.contains("Шаурма"));
 
-        let out = run(&prompt, Some("s"), Some("builtin"), &[]).unwrap();
-        assert_eq!(out["engine"], "uncanny-desktop-tool");
-        assert!(out["output"].as_str().unwrap().contains("index.html"));
+        // Execute the explicit tool calls (as the model/directive layer would), not prompt keywords.
+        for tool in &tools {
+            execute_tool_value(tool).unwrap();
+        }
         let dir = desktop_dir().unwrap().join(&name);
         assert!(dir.join("index.html").is_file());
         let saved = fs::read_to_string(dir.join("index.html")).unwrap();
@@ -3385,7 +3697,7 @@ mod tests {
     #[test]
     fn mcp_client_lists_and_calls_allowed_tool_via_stdio() {
         let ws = workspace_dir().unwrap();
-        let cfg = ws.join(".uncanny-mcp.json");
+        let cfg = mcp_config_path().unwrap();
         let script = ws.join(".mcp-test-server.cjs");
         let backup = fs::read_to_string(&cfg).ok();
         let js = r#"
@@ -3658,6 +3970,10 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         assert!(tool_needs_permission("fs_delete", &json!({"name":"fs_delete","path":"x"})));
         assert!(tool_needs_permission("shell_run", &json!({"name":"shell_run","command":"dir"})));
         assert!(tool_needs_permission("git_action", &json!({"name":"git_action","action":"commit","message":"m"})));
+        assert!(tool_needs_permission("mcp_call", &json!({"name":"mcp_call","server":"s","tool":"t"})));
+        assert!(tool_needs_permission("schedule_task", &json!({"name":"schedule_task","prompt":"x"})));
+        assert!(tool_needs_permission("fetch_url", &json!({"name":"fetch_url","url":"https://example.com"})));
+        assert!(tool_needs_permission("web_search", &json!({"name":"web_search","query":"x"})));
         assert!(!tool_needs_permission("git_action", &json!({"name":"git_action","action":"status"})));
         assert!(!tool_needs_permission("fs_read", &json!({"name":"fs_read","path":"x"})));
         assert!(!tool_needs_permission("fs_write", &json!({"name":"fs_write","path":"x"})));
@@ -3667,6 +3983,43 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         // Without a UI sink installed the gate is transparent (headless/tests).
         assert!(!permission_sink_installed());
         assert!(request_permission("shell_run", &json!({"command":"echo test"})).is_ok());
+    }
+
+    #[test]
+    fn network_guard_blocks_local_private_and_shell_mcp_commands() {
+        for bad in [
+            "http://localhost/",
+            "http://127.0.0.1:8080/",
+            "http://[::1]/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/",
+            "http://192.168.1.1/",
+            "http://172.16.0.1/",
+            "http://user:pass@example.com/",
+            "file:///C:/Windows/win.ini",
+        ] {
+            assert!(validate_fetch_url(bad).is_err(), "must reject {}", bad);
+        }
+        assert!(validate_fetch_url("https://example.com/page").is_ok());
+        assert!(mcp_command_is_forbidden("sh"));
+        assert!(mcp_command_is_forbidden("C:\\Windows\\System32\\cmd.exe"));
+        assert!(mcp_command_is_forbidden("powershell"));
+        assert!(!mcp_command_is_forbidden("node"));
+        assert!(!mcp_command_is_forbidden("npx"));
+    }
+
+    #[test]
+    fn shell_large_output_does_not_deadlock() {
+        let ws = workspace_dir().unwrap();
+        let fname = format!("uncanny_big_out_{}.txt", std::process::id());
+        fs::write(ws.join(&fname), "x".repeat(8000)).unwrap();
+        let out = execute_tool_value(&json!({
+            "name": "shell_run",
+            "command": format!("type {}", fname),
+            "timeout_sec": 20
+        })).unwrap();
+        let _ = fs::remove_file(ws.join(&fname));
+        assert!(out.contains("xxxx"), "output should be captured: {}", out.chars().take(400).collect::<String>());
     }
 
     #[test]
