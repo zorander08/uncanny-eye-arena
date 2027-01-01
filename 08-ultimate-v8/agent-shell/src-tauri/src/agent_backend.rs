@@ -1550,8 +1550,79 @@ fn audit_tool_call(name: &str, value: &Value, outcome: &Result<String, String>) 
     }
 }
 
+fn tool_arg_type_ok(value: &Value, field: &str, kind: &str) -> bool {
+    let Some(v) = value.get(field) else { return false; };
+    match kind {
+        "string" => v.is_string(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        _ => true,
+    }
+}
+
+/// P0: strict validation of model-produced tool arguments before any side effect.
+/// Rejects unknown shapes, missing/wrong-typed required fields and oversized payloads.
+fn validate_tool_call(name: &str, value: &Value) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("пустое имя инструмента".to_string());
+    }
+    if !value.is_object() {
+        return Err("вызов инструмента должен быть JSON-объектом".to_string());
+    }
+    if serde_json::to_string(value).map(|s| s.len()).unwrap_or(0) > 512_000 {
+        return Err("слишком большой объём аргументов инструмента (лимит 500 КБ)".to_string());
+    }
+    let required: &[(&str, &str)] = match name {
+        "fs_read" | "fs_delete" | "read_file" | "list_dir" | "mkdir" => &[("path", "string")],
+        "fs_write" | "fs_append" | "write_file" | "append_file" => &[("path", "string"), ("content", "string")],
+        "grep" => &[("pattern", "string")],
+        "apply_patch" => &[("path", "string"), ("old", "string"), ("new", "string")],
+        "git_action" => &[("action", "string")],
+        "load_skill" => &[("skill", "string")],
+        "mcp_call" => &[("server", "string"), ("tool", "string")],
+        "todo_write" => &[("items", "array")],
+        "schedule_task" => &[("prompt", "string")],
+        "cancel_scheduled" | "shell_logs" | "shell_kill" => &[("id", "string")],
+        "spawn_task" => &[("prompt", "string")],
+        "shell_run" | "shell_start" => &[("command", "string")],
+        "fetch_url" => &[("url", "string")],
+        "web_search" => &[("query", "string")],
+        _ => &[],
+    };
+    for (field, kind) in required {
+        if value.get(*field).is_none() {
+            return Err(format!("инструмент {}: нет обязательного поля '{}'", name, field));
+        }
+        if !tool_arg_type_ok(value, field, kind) {
+            return Err(format!("инструмент {}: поле '{}' должно быть типа {}", name, field, kind));
+        }
+    }
+    for (field, kind) in [
+        ("timeout_sec", "integer"),
+        ("in_minutes", "number"),
+        ("replace_all", "boolean"),
+        ("tools", "boolean"),
+        ("limit", "integer"),
+        ("offset", "integer"),
+        ("arguments", "object"),
+    ] {
+        if value.get(field).is_some() && !value[field].is_null() && !tool_arg_type_ok(value, field, kind) {
+            return Err(format!("инструмент {}: поле '{}' должно быть типа {}", name, field, kind));
+        }
+    }
+    Ok(())
+}
+
 fn execute_tool_value(value: &Value) -> Result<String, String> {
     let name = value["name"].as_str().unwrap_or("").trim().to_lowercase();
+    if let Err(err) = validate_tool_call(&name, value) {
+        let outcome: Result<String, String> = Err(err);
+        audit_tool_call(&name, value, &outcome);
+        return outcome;
+    }
     if tool_needs_permission(&name, value) {
         if let Err(err) = request_permission(&name, value) {
             let outcome: Result<String, String> = Err(err);
@@ -1999,11 +2070,25 @@ fn load_schedules() -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn harden_app_data_file(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 fn save_schedules(items: &[Value]) -> Result<(), String> {
     let path = schedule_path()?;
     let pretty = serde_json::to_string_pretty(&Value::Array(items.to_vec()))
         .map_err(|e| e.to_string())?;
-    fs::write(&path, pretty.as_bytes()).map_err(|e| format!("не удалось сохранить расписание: {}", e))
+    fs::write(&path, pretty.as_bytes()).map_err(|e| format!("не удалось сохранить расписание: {}", e))?;
+    harden_app_data_file(&path);
+    Ok(())
 }
 
 /// Called by the shell's background scheduler: returns and removes tasks whose
@@ -2632,6 +2717,8 @@ fn run_prompt_tool_loop(
     model_id: Option<&str>,
 ) -> Result<(String, Vec<String>), String> {
     const MAX_ROUNDS: usize = 12;
+    const MAX_TOOL_CALLS: usize = 60;
+    let mut executed_calls: usize = 0;
     let mut round_prompt = prompt.to_string();
     let mut facts: Vec<String> = Vec::new();
     let mut seen: HashMap<String, u32> = HashMap::new();
@@ -2650,6 +2737,12 @@ fn run_prompt_tool_loop(
         emit_progress(&format!("Раунд {}: выполняю инструменты ({})…", round + 1, results.len()));
         let mut round_facts = Vec::new();
         for result in results {
+            executed_calls += 1;
+            if executed_calls > MAX_TOOL_CALLS {
+                facts.extend(round_facts);
+                facts.push(format!("Остановлено: превышен лимит {} вызовов инструментов за один запрос.", MAX_TOOL_CALLS));
+                return Ok((format!("Остановлено: превышен лимит {} вызовов инструментов.", MAX_TOOL_CALLS), facts));
+            }
             match result {
                 Ok(msg) => {
                     emit_tool_result("", &msg);
@@ -2927,10 +3020,12 @@ fn run_localrouter_tool_loop_with(
 ) -> Result<(String, Vec<String>), String> {
     const MAX_ROUNDS: usize = 16;
     const MAX_TIME_SECS: u64 = 300;
+    const MAX_TOOL_CALLS: usize = 80;
     let tools = ai_tool_schemas();
     let mut messages = context(history, prompt);
     let mut facts: Vec<String> = Vec::new();
     let mut seen: HashMap<String, u32> = HashMap::new();
+    let mut executed_calls: usize = 0;
     let started = std::time::Instant::now();
     for round in 0..MAX_ROUNDS {
         if cancel_requested() {
@@ -3001,11 +3096,25 @@ fn run_localrouter_tool_loop_with(
             let id = tc["id"].as_str().unwrap_or("call").to_string();
             let name = tc["function"]["name"].as_str().or(tc["name"].as_str()).unwrap_or("").trim().to_lowercase();
             emit_progress(&format!("Шаг {}: {}({})", round + 1, if name.is_empty() { "tool" } else { name.as_str() }, tc["function"]["arguments"].as_str().unwrap_or("").chars().take(80).collect::<String>()));
+            let mut parse_error: Option<String> = None;
             let args_val = match &tc["function"]["arguments"] {
-                Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
+                Value::String(s) => match serde_json::from_str::<Value>(s) {
+                    Ok(v) if v.is_object() => v,
+                    Ok(_) => {
+                        parse_error = Some("аргументы вызова инструмента должны быть JSON-объектом".to_string());
+                        json!({})
+                    }
+                    Err(e) => {
+                        parse_error = Some(format!("некорректный JSON аргументов инструмента: {}", e));
+                        json!({})
+                    }
+                },
                 Value::Object(o) => Value::Object(o.clone()),
                 other if other.is_object() => other.clone(),
-                _ => json!({}),
+                _ => {
+                    parse_error = Some("отсутствуют аргументы вызова инструмента".to_string());
+                    json!({})
+                }
             };
             let mut obj = args_val.as_object().cloned().unwrap_or_default();
             obj.insert("name".to_string(), json!(name));
@@ -3013,7 +3122,12 @@ fn run_localrouter_tool_loop_with(
             let signature = format!("{}:{}", name, serde_json::to_string(&call).unwrap_or_default());
             let count = seen.entry(signature).or_insert(0);
             *count += 1;
-            let outcome = if *count > 2 {
+            executed_calls += 1;
+            let outcome = if executed_calls > MAX_TOOL_CALLS {
+                return Ok((format!("Остановлено: превышен лимит {} вызовов инструментов за один запрос.", MAX_TOOL_CALLS), facts));
+            } else if let Some(err) = parse_error {
+                Err(err)
+            } else if *count > 2 {
                 round_failed_repeat = true;
                 Err("повторный одинаковый вызов инструмента остановлен защитой от циклов".to_string())
             } else if name.is_empty() {
@@ -4143,5 +4257,30 @@ else send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'no'}});});
         assert!(chars <= 6500, "system prompt too large for 32K local context: {}", chars);
         assert!(super::SYSTEM_PROMPT.contains("fs_read"));
         assert!(super::SYSTEM_PROMPT.contains("load_skill"));
+    }
+
+    #[test]
+    fn tool_arguments_are_strictly_validated_before_execution() {
+        assert!(super::validate_tool_call("fs_write", &json!({"name":"fs_write","path":"a.txt"})).is_err());
+        assert!(super::validate_tool_call("fs_write", &json!({"name":"fs_write","path":"a.txt","content":123})).is_err());
+        assert!(super::validate_tool_call("shell_run", &json!({"name":"shell_run","command":["echo"]})).is_err());
+        assert!(super::validate_tool_call("shell_run", &json!({"name":"shell_run","command":"echo ok","timeout_sec":"10"})).is_err());
+        assert!(super::validate_tool_call("fs_read", &json!({"name":"fs_read","path":"a.txt"})).is_ok());
+        assert!(super::validate_tool_call("list_scheduled", &json!({"name":"list_scheduled"})).is_ok());
+        let big = "x".repeat(520_000);
+        assert!(super::validate_tool_call("fs_write", &json!({"name":"fs_write","path":"a.txt","content":big})).is_err());
+        assert!(execute_tool_value(&json!({"name":"fs_write","path":"no_side_effect.txt"})).is_err());
+        assert!(!workspace_dir().unwrap().join("no_side_effect.txt").exists());
+    }
+
+    #[test]
+    fn malformed_tool_call_json_is_rejected_without_execution() {
+        let first = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_bad","type":"function","function":{"name":"fs_write","arguments":"{\"path\":\"bad_json_test.txt\",\"content\":"}}]}}]}"#;
+        let second = r#"{"choices":[{"message":{"role":"assistant","content":"Аргументы отклонены."}}]}"#;
+        let (base, worker) = serve_sequence(vec![first, second]);
+        let (text, facts) = run_localrouter_tool_loop_with(&base, "test-key", "auto/test-model", "запиши файл", &[]).unwrap();
+        assert!(text.contains("Аргументы отклонены"));
+        assert!(facts.iter().any(|f| f.contains("некорректный JSON")), "facts: {:?}", facts);
+        assert!(!workspace_dir().unwrap().join("bad_json_test.txt").exists());
     }
 }
